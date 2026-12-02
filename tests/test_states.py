@@ -80,3 +80,32 @@ def test_entanglement_concurrence_and_reduced_purity() -> None:
     assert np.isclose(concurrence_two_qubit(bell), 1.0)
     assert np.isclose(purity(reduced_density_matrix_two_qubit(bell, 0)), 0.5)
     assert np.isclose(purity(reduced_density_matrix_two_qubit(bell, 1)), 0.5)
+
+
+def test_numerical_validation_rejects_malformed_inputs() -> None:
+    nan_state = np.array([float("nan"), 0.0], dtype=np.complex128)
+    inf_state = np.array([float("inf"), 0.0], dtype=np.complex128)
+    for bad in (nan_state, inf_state):
+        with pytest.raises(ValueError):
+            normalize(bad)
+        with pytest.raises(ValueError):
+            is_normalized(bad)
+        with pytest.raises(ValueError):
+            probability_distribution(bad)
+        with pytest.raises(ValueError):
+            expectation_value(bad, Z)
+
+    # Non-Hermitian operator must be rejected
+    non_hermitian = np.array([[0.0, 1.0], [0.0, 0.0]], dtype=np.complex128)
+    with pytest.raises(ValueError, match="Hermitian"):
+        expectation_value(basis_state("0"), non_hermitian)
+
+    # Unnormalized state must be rejected by expectation_value
+    with pytest.raises(ValueError, match="normalized"):
+        expectation_value(np.array([2.0, 0.0], dtype=np.complex128), Z)
+
+    # Negative tolerance must be rejected
+    with pytest.raises(ValueError):
+        is_normalized(basis_state("0"), atol=-1e-5)
+    with pytest.raises(ValueError):
+        state_equal(basis_state("0"), basis_state("0"), atol=-1e-5)

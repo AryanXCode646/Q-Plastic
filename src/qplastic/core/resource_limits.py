@@ -1,14 +1,14 @@
 """Resource limit utilities for quantum simulations.
 
-Provides a simple estimator for statevector and density‑matrix memory usage and
-checks against the system's available RAM.
+Provides estimators for statevector and density-matrix memory usage, including
+conservative workspace/result-buffer overhead, and checks against available RAM.
 """
 
 from __future__ import annotations
 
+import math
 from typing import Literal
 
-# Optional psutil import – if unavailable we fall back to /proc/meminfo.
 try:
     import psutil  # type: ignore
 except ImportError:  # pragma: no cover
@@ -16,41 +16,80 @@ except ImportError:  # pragma: no cover
 
 
 def _available_ram_bytes() -> int:
-    """Return the amount of *available* RAM in bytes.
-
-    Uses ``psutil`` when present; otherwise parses ``/proc/meminfo`` on Linux.
-    """
+    """Return the amount of *available* RAM in bytes."""
     if psutil is not None:
         try:
             return int(psutil.virtual_memory().available)
         except Exception:
             pass
-    # Fallback – read /proc/meminfo (Linux only)
     try:
         with open("/proc/meminfo", "r", encoding="utf-8") as f:
             for line in f:
                 if line.startswith("MemAvailable:"):
                     parts = line.split()
-                    return int(parts[1]) * 1024  # kB to bytes
+                    return int(parts[1]) * 1024
     except Exception:
         pass
-    # If all else fails, return 0 to indicate unknown.
+    return 0
+
+
+def get_process_rss_bytes() -> int:
+    """Return the current process resident set size (RSS) in bytes, or 0 if unavailable."""
+    if psutil is not None:
+        try:
+            return int(psutil.Process().memory_info().rss)
+        except Exception:
+            pass
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    parts = line.split()
+                    return int(parts[1]) * 1024
+    except Exception:
+        pass
     return 0
 
 
 def estimate_memory(
-    n_qubits: int, method: Literal["statevector", "density"] = "statevector"
+    n_qubits: int,
+    method: Literal["statevector", "density"] = "statevector",
+    *,
+    precision: Literal["complex64", "complex128"] = "complex128",
 ) -> int:
-    """Estimate memory needed for a simulation.
+    """Estimate raw array memory in bytes for a simulation state.
 
-    * ``statevector`` – 16 × 2ⁿ bytes (complex128 per amplitude)
-    * ``density`` – 16 × 4ⁿ bytes (full density matrix)
+    * ``statevector`` – ``bytes_per_amp * 2^n``
+    * ``density`` – ``bytes_per_amp * 4^n``
     """
+    if isinstance(n_qubits, bool) or not isinstance(n_qubits, int) or n_qubits < 1:
+        raise ValueError("n_qubits must be an integer >= 1")
+    if precision not in ("complex64", "complex128"):
+        raise ValueError(f"Unsupported precision {precision!r}")
+    bytes_per_amp = 8 if precision == "complex64" else 16
     if method == "statevector":
-        return 16 * (2**n_qubits)
+        return bytes_per_amp * (2**n_qubits)
     if method == "density":
-        return 16 * (4**n_qubits)
+        return bytes_per_amp * (4**n_qubits)
     raise ValueError(f"Unsupported method {method}")
+
+
+def estimate_total_footprint(
+    n_qubits: int,
+    method: Literal["statevector", "density"] = "statevector",
+    *,
+    precision: Literal["complex64", "complex128"] = "complex128",
+    workspace_multiplier: float = 2.5,
+) -> int:
+    """Estimate conservative total simulation footprint (state + temporary buffers)."""
+    if (
+        isinstance(workspace_multiplier, bool)
+        or not math.isfinite(workspace_multiplier)
+        or workspace_multiplier <= 0.0
+    ):
+        raise ValueError("workspace_multiplier must be a finite positive number")
+    raw = estimate_memory(n_qubits, method=method, precision=precision)
+    return int(raw * workspace_multiplier)
 
 
 def check_memory(
@@ -58,20 +97,33 @@ def check_memory(
     method: Literal["statevector", "density"] = "statevector",
     *,
     safety_factor: float = 0.8,
+    precision: Literal["complex64", "complex128"] = "complex128",
 ) -> None:
-    """Validate that a simulation fits into memory.
+    """Validate that a simulation fits comfortably into available memory.
 
-    Raises ``MemoryError`` with an informative message if the required memory
-    exceeds ``safety_factor`` × available RAM.
+    Raises ``MemoryError`` with an informative message if the estimated total
+    footprint exceeds ``safety_factor * available_ram``.
     """
-    required = estimate_memory(n_qubits, method)
+    if (
+        isinstance(safety_factor, bool)
+        or not math.isfinite(safety_factor)
+        or not (0.0 < safety_factor <= 1.0)
+    ):
+        raise ValueError("safety_factor must be finite and in (0, 1]")
+    required = estimate_total_footprint(n_qubits, method=method, precision=precision)
     avail = _available_ram_bytes()
     if required > safety_factor * avail:
         raise MemoryError(
-            f"Requested {method} simulation for {n_qubits} qubits would need "
-            f"{required / (1024**2):.2f} MiB, "
+            f"Requested {method} simulation for {n_qubits} qubits ({precision}) is estimated "
+            f"to need {required / (1024**2):.2f} MiB (with workspace overhead), "
             f"but only {avail / (1024**2):.2f} MiB is available."
         )
 
 
-__all__ = ["estimate_memory", "check_memory"]
+__all__ = [
+    "estimate_memory",
+    "estimate_total_footprint",
+    "check_memory",
+    "_available_ram_bytes",
+    "get_process_rss_bytes",
+]

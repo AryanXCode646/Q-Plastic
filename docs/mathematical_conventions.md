@@ -1,24 +1,36 @@
-# Mathematical Conventions (VQP 0.1)
+# Mathematical Conventions
 
-## Qubit and Bitstring Ordering
+## Qubit Ordering
 
 Q-Plastic uses **canonical big-endian logical qubit ordering**:
 
-- A multi-qubit basis state is ordered as `|q_0 q_1 ... q_{n-1}>`, where `q_0` is the most significant bit (leftmost Kronecker factor in `np.kron`).
-- In a 2-qubit system:
-  - `|00>` = index `0` (`[1, 0, 0, 0]`)
-  - `|01>` = index `1` (`[0, 1, 0, 0]`, `q_0 = 0, q_1 = 1`)
-  - `|10>` = index `2` (`[0, 0, 1, 0]`, `q_0 = 1, q_1 = 0`)
-  - `|11>` = index `3` (`[0, 0, 0, 1]`)
+$$|q_0 q_1 \ldots q_{n-1}\rangle$$
 
-### Qiskit Aer Adapter Conversion
+where `q0` is the most significant qubit (leftmost Kronecker factor).
 
-Qiskit uses little-endian ordering `|q_{n-1} ... q_1 q_0>`. At the `aer_backend.py` boundary:
-- Measurement bitstring keys returned by Qiskit (`c_{n-1}...c_0`) are reversed (`bitstr[::-1]`) so index `0` of the string corresponds to logical qubit `q_0`.
-- Statevector amplitudes returned by Qiskit are bit-reversed across `n_qubits` bits so index `i` matches `|q_0 ... q_{n-1}>`.
+- Bitstring `"10"` denotes $q_0 = 1, q_1 = 0$ (index `2` in a 4-element statevector).
+- Qiskit Aer returns little-endian statevectors, density matrices, and count bitstrings (`|q_{n-1}...q_0>`). `aer_backend.py` explicitly reverses bitstrings (`bitstr[::-1]`) and bit-permutes statevectors and density matrices into canonical big-endian order.
 
-## State Comparison and Entanglement
+## Gate Definitions
 
-- **Global-phase equality:** Two pure states `|psi>` and `|phi>` are equal if `|psi> = e^{i\theta} |phi>` within tolerance (`atol = 1e-9`).
-- **Entanglement (2-qubit pure states):** Verified using Wootters concurrence `C = 2 |a_{00}a_{11} - a_{01}a_{10}|` and reduced-state purity `Tr(rho_0^2)`, never inferred from classical measurement correlations alone.
-- **ZZ Correlation:** `C_ZZ = E[Z_0 Z_1] - E[Z_0] E[Z_1]`, where `Z|0> = +|0>` and `Z|1> = -|1>`.
+All single-qubit gates (`I`, `X`, `Y`, `Z`, `H`, `S`, `T`, `RX(theta)`, `RY(theta)`, `RZ(theta)`) are $2 \times 2$ unitary matrices in `src/qplastic/quantum/gates.py`.
+
+Two-qubit gates (`CNOT`, `CZ`, `SWAP`) are $4 \times 4$ matrices in local subsystem order `(q_first, q_second)`:
+
+- `CNOT(control=a, target=b)`: `targets = (a, b)`, where `a` is control and `b` is target.
+- `CZ(a, b)`: symmetric controlled-Z.
+- `SWAP(a, b)`: symmetric swap of qubits `a` and `b`.
+
+## Expectation Values & Density Matrices
+
+- `expectation_value(state, operator, atol=1e-9)` computes $\langle\psi|O|\psi\rangle$ and requires a normalized 1D `state`, finite arrays, and a Hermitian `operator` ($\|O - O^\dagger\|_\infty \le \text{atol}$).
+- `validate_density_matrix(rho, tol=1e-8)` verifies:
+  1. Shape $(2^n, 2^n)$ with finite entries.
+  2. Trace normalization: $|\operatorname{Tr}(\rho) - 1| \le \text{tol}$.
+  3. Hermiticity: $\max |\rho - \rho^\dagger| \le \text{tol}$.
+  4. Positive semidefiniteness: $\lambda_{\min}((\rho + \rho^\dagger)/2) \ge -\text{tol}$.
+
+## Entanglement
+
+- For **pure 2-qubit states**, `concurrence_two_qubit` computes Wootters' pure-state concurrence $C(\psi) = 2|a_{00}a_{11} - a_{01}a_{10}| \in [0, 1]$ and `reduced_density_matrix_two_qubit` computes the partial trace.
+- For **mixed states** produced by noisy simulations, pure-state concurrence is **not** valid and is explicitly reported as unavailable (`entanglement.available = false`).

@@ -1,36 +1,53 @@
+import math
+
 import numpy as np
 
-# Define basic single-qubit gate matrices (numpy arrays)
-I = np.array([[1, 0], [0, 1]], dtype=complex)
-X = np.array([[0, 1], [1, 0]], dtype=complex)
-Y = np.array([[0, -1j], [1j, 0]], dtype=complex)
-Z = np.array([[1, 0], [0, -1]], dtype=complex)
-H = (1 / np.sqrt(2)) * np.array([[1, 1], [1, -1]], dtype=complex)
-S = np.array([[1, 0], [0, 1j]], dtype=complex)
-T = np.array([[1, 0], [0, np.exp(1j * np.pi / 4)]], dtype=complex)
+# Define basic single-qubit gate matrices (read-only numpy arrays)
+I = np.array([[1, 0], [0, 1]], dtype=np.complex128)
+X = np.array([[0, 1], [1, 0]], dtype=np.complex128)
+Y = np.array([[0, -1j], [1j, 0]], dtype=np.complex128)
+Z = np.array([[1, 0], [0, -1]], dtype=np.complex128)
+H = (1 / np.sqrt(2)) * np.array([[1, 1], [1, -1]], dtype=np.complex128)
+S = np.array([[1, 0], [0, 1j]], dtype=np.complex128)
+T = np.array([[1, 0], [0, np.exp(1j * np.pi / 4)]], dtype=np.complex128)
+
+
+def _validate_angle(theta: float) -> float:
+    if isinstance(theta, bool):
+        raise ValueError(f"Rotation angle cannot be a boolean, got {theta!r}")
+    val = float(theta)
+    if not math.isfinite(val):
+        raise ValueError(f"Rotation angle must be finite, got {theta!r}")
+    return val
 
 
 def rotation_x(theta: float) -> np.ndarray:
     """Return RX(theta) matrix."""
-    return np.cos(theta / 2) * I - 1j * np.sin(theta / 2) * X
+    t = _validate_angle(theta)
+    return np.cos(t / 2) * I - 1j * np.sin(t / 2) * X
 
 
 def rotation_y(theta: float) -> np.ndarray:
     """Return RY(theta) matrix."""
-    return np.cos(theta / 2) * I - 1j * np.sin(theta / 2) * Y
+    t = _validate_angle(theta)
+    return np.cos(t / 2) * I - 1j * np.sin(t / 2) * Y
 
 
 def rotation_z(theta: float) -> np.ndarray:
     """Return RZ(theta) matrix."""
-    return np.cos(theta / 2) * I - 1j * np.sin(theta / 2) * Z
+    t = _validate_angle(theta)
+    return np.cos(t / 2) * I - 1j * np.sin(t / 2) * Z
 
 
 # Two-qubit gates as 4x4 matrices
-CNOT = np.array([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1], [0, 0, 1, 0]], dtype=complex)
+CNOT = np.array([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1], [0, 0, 1, 0]], dtype=np.complex128)
 
-CZ = np.array([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, -1]], dtype=complex)
+CZ = np.array([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, -1]], dtype=np.complex128)
 
-SWAP = np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 1]], dtype=complex)
+SWAP = np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 1]], dtype=np.complex128)
+
+for _mat in (I, X, Y, Z, H, S, T, CNOT, CZ, SWAP):
+    _mat.setflags(write=False)
 
 __all__ = [
     "I",

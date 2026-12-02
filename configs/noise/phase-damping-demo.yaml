@@ -1,0 +1,9 @@
+schema_version: 1
+
+noise:
+  enabled: true
+  provenance: ASSUMED
+  model: phase_damping
+
+  phase_damping:
+    lam: 0.5

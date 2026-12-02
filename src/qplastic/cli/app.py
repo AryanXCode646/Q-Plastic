@@ -1,4 +1,4 @@
-"""Command-line interface for Q-Plastic VQP 0.1."""
+"""Command-line interface for Q-Plastic VQP 0.2."""
 
 from __future__ import annotations
 
@@ -14,18 +14,24 @@ from ..backends.reference_backend import execute_reference
 from ..core.resource_limits import _available_ram_bytes, estimate_memory
 from ..experiments.definitions import bell_state_circuit
 from ..experiments.runner import list_experiments, run_experiment, show_experiment
+from ..processor import ProcessorConfig, apply_topology
 from ..quantum.states import state_equal
 
 app = typer.Typer(
     name="qplastic",
-    help="Q-Plastic VQP 0.1 — Local Virtual Quantum Processor CLI",
+    help="Q-Plastic VQP 0.2 — Configurable Virtual Quantum Processor CLI",
     no_args_is_help=True,
 )
 experiment_app = typer.Typer(
     help="Run, list, and inspect quantum simulation experiments.",
     no_args_is_help=True,
 )
+processor_app = typer.Typer(
+    help="Validate and inspect virtual quantum processor configurations.",
+    no_args_is_help=True,
+)
 app.add_typer(experiment_app, name="experiment")
+app.add_typer(processor_app, name="processor")
 
 
 @app.command()
@@ -37,7 +43,16 @@ def doctor() -> None:
     typer.echo(f"OS: {platform.system()} {platform.release()} ({platform.machine()})")
     typer.echo(f"Python: {platform.python_version()} ({sys.executable})")
 
-    for pkg in ("qplastic", "qiskit", "qiskit-aer", "numpy", "scipy", "typer"):
+    for pkg in (
+        "qplastic",
+        "qiskit",
+        "qiskit-aer",
+        "numpy",
+        "scipy",
+        "typer",
+        "pydantic",
+        "pyyaml",
+    ):
         try:
             ver = importlib.metadata.version(pkg)
         except importlib.metadata.PackageNotFoundError:
@@ -49,7 +64,6 @@ def doctor() -> None:
     typer.echo(f"Available RAM: {avail_mib:.1f} MiB")
     typer.echo(f"2-qubit statevector memory estimate: {req_2q} bytes")
 
-    # Quick mathematical self-check: Bell state Aer vs NumPy reference
     ops = bell_state_circuit()
     ref_sv = execute_reference(ops, 2)
     counts, aer_sv = execute_circuit(ops, 2, shots=256, seed=42)
@@ -59,17 +73,58 @@ def doctor() -> None:
         raise typer.Exit(code=1)
 
 
+@processor_app.command("validate")
+def processor_validate(
+    path: str = typer.Argument(..., help="Path to processor YAML configuration file"),
+) -> None:
+    """Load and validate a virtual processor YAML configuration."""
+    try:
+        cfg = ProcessorConfig.load(path)
+        apply_topology(cfg)
+    except Exception as exc:
+        typer.secho(f"Validation failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(f"Processor valid: {cfg.name} ({cfg.model_type})")
+    typer.echo(f"  Qubits:      {cfg.qubits} ({cfg.qubit_ids})")
+    typer.echo(
+        f"  Topology:    {cfg.topology.type} ({len(cfg.topology.couplings or [])} couplings)"
+    )
+    typer.echo(f"  1Q gates:    {cfg.gate_set.single_qubit}")
+    typer.echo(f"  2Q gates:    {cfg.gate_set.two_qubit}")
+    typer.echo(
+        f"  Backend:     {cfg.simulation.default_backend} (precision={cfg.simulation.precision})"
+    )
+    typer.echo(f"  Config hash: {cfg.hash()}")
+
+
 @experiment_app.command("run")
 def experiment_run(
-    name: str = typer.Argument(..., help="Experiment name: superposition or bell-state"),
+    name: str = typer.Argument(
+        ...,
+        help="Experiment name: superposition, bell-state, excited-state, ground-state, or ghz-3q",
+    ),
     backend: str = typer.Option("aer", "--backend", "-b", help="Backend: aer or reference"),
     shots: int = typer.Option(4096, "--shots", "-s", min=1, help="Number of measurement shots"),
     seed: Optional[int] = typer.Option(None, "--seed", help="Random seed for reproducibility"),
+    processor: Optional[str] = typer.Option(
+        None, "--processor", help="Path to processor YAML configuration"
+    ),
+    noise_profile: Optional[str] = typer.Option(
+        None, "--noise-profile", help="Path to noise profile YAML configuration"
+    ),
 ) -> None:
     """Run a predefined quantum experiment and save its record."""
     try:
-        record = run_experiment(name, backend=backend, shots=shots, seed=seed)
-    except (ValueError, MemoryError, RuntimeError) as exc:
+        record = run_experiment(
+            name,
+            backend=backend,
+            shots=shots,
+            seed=seed,
+            processor=processor,
+            noise_profile=noise_profile,
+        )
+    except (FileNotFoundError, ValueError, MemoryError, RuntimeError) as exc:
         typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
 
@@ -77,18 +132,33 @@ def experiment_run(
     res = record["result"]
     typer.echo(f"Experiment ID: {meta['experiment_id']}")
     typer.echo(f"Experiment:    {meta['experiment']} (qubits={meta['n_qubits']})")
+    if meta.get("processor_name"):
+        typer.echo(
+            f"Processor:     {meta['processor_name']} (hash={meta['processor_config_hash'][:12]})"
+        )
     typer.echo(f"Backend:       {meta['backend']} ({meta['simulator_method']})")
+    typer.echo(f"Noise:         {'enabled' if meta.get('noise_enabled') else 'disabled'}")
     typer.echo(f"Duration:      {meta['duration_seconds']:.4f} s")
     if res.get("counts") is not None:
         typer.echo(f"Counts:        {res['counts']}")
         typer.echo(f"Measured P:    {res['measured_probabilities']}")
     typer.echo(f"Theoretical P: {res['theoretical_probabilities']}")
+    if "density_summary" in res:
+        ds = res["density_summary"]
+        typer.echo(
+            f"Noisy State:   purity={ds['purity']:.6f}, "
+            f"fidelity={ds.get('fidelity_vs_ideal', float('nan')):.6f}, "
+            f"coherence_l1={ds['coherence_l1']:.6f}"
+        )
     if "entanglement" in res:
         ent = res["entanglement"]
-        typer.echo(
-            f"Entanglement:  concurrence={ent['concurrence']:.6f}, "
-            f"purity(q0)={ent['reduced_purity_q0']:.6f}, entangled={ent['is_entangled']}"
-        )
+        if ent.get("available", True):
+            typer.echo(
+                f"Entanglement:  concurrence={ent['concurrence']:.6f}, "
+                f"purity(q0)={ent['reduced_purity_q0']:.6f}, entangled={ent['is_entangled']}"
+            )
+        else:
+            typer.echo(f"Entanglement:  unavailable ({ent.get('reason', 'mixed state')})")
     typer.echo(f"Saved to:      {record['artifact_path']}")
 
 
@@ -103,6 +173,7 @@ def experiment_list() -> None:
         typer.echo(
             f"{meta.get('experiment_id')} | {meta.get('timestamp')} | "
             f"{meta.get('experiment')} | backend={meta.get('backend')} | "
+            f"noise={meta.get('noise_enabled', False)} | "
             f"shots={meta.get('shots')} | status={meta.get('status')}"
         )
 

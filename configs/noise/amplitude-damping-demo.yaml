@@ -1,0 +1,10 @@
+schema_version: 1
+
+noise:
+  enabled: true
+  provenance: ASSUMED
+  model: amplitude_damping
+
+  amplitude_damping:
+    gamma: 0.25
+    excited_state_population: 0.0

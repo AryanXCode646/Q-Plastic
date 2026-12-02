@@ -1,25 +1,18 @@
-# Q-Plastic VQP 0.1
+# Q-Plastic VQP 0.2
 
-**Quantum Plasticity — Virtual Quantum Processor (VQP 0.1)**
+**Quantum Plasticity — Configurable Virtual Quantum Processor (VQP 0.2)**
 
-Q-Plastic VQP 0.1 is a local, CPU-based **ideal digital quantum simulator** implemented in Python using Qiskit Aer and an independent NumPy small-system reference calculator.
+Q-Plastic VQP 0.2 is a local, CPU-based **ideal and noisy virtual quantum processor platform** implemented in Python using Qiskit Aer (`statevector` and `density_matrix` methods) and an independent NumPy local-gate reference backend.
 
-> **Scientific Scope Notice:** Q-Plastic VQP 0.1 performs classical numerical simulation of ideal (noiseless) 1- and 2-qubit quantum circuits on a conventional CPU. It is **not** a physical quantum computer, **not** a noisy hardware model, and **not** a calibrated digital twin of physical superconducting hardware.
+> **Scientific Scope Notice:** Q-Plastic VQP 0.2 performs classical numerical simulation of ideal quantum mechanics and explicitly configured error channels on a conventional CPU. It is **not** physical quantum hardware, **not** a calibrated digital twin of physical superconducting hardware, and **not** a claim of quantum advantage or fabrication readiness.
 
-## Current Development Status
+## Implemented Capabilities (VQP 0.2)
 
-- **Milestone:** VQP 0.1 (Ideal 1- and 2-Qubit Quantum Computation Engine + CLI + Reproducible Persistence)
-- **Implemented:**
-  - Quantum gates (`I`, `X`, `Y`, `Z`, `H`, `S`, `T`, `RX`, `RY`, `RZ`, `CNOT`/`CX`, `CZ`, `SWAP`)
-  - Pure-state representation, normalization, tensor products, global-phase-aware comparison, expectation values, reduced density matrix, purity, and Wootters concurrence
-  - Qiskit Aer local `statevector` backend with explicit bit-order conversion to canonical big-endian logical order
-  - Independent NumPy matrix reference backend (limited to `<= 8` qubits)
-  - Memory resource estimator and guard (`16 * 2^n` bytes for statevector, `16 * 4^n` bytes for density matrix)
-  - Predefined experiments: `superposition` and `bell-state`
-  - Atomic JSON experiment persistence under `results/`
-  - Working Typer CLI (`qplastic doctor`, `qplastic experiment run`, `list`, `show`)
-- **Not Yet Implemented (Deferred to Future Milestones):**
-  - Configurable noise models, virtual processor YAML topologies, transmon Hamiltonian modelling, chip layout/EM co-design, adaptive learning, and PySide6 desktop UI.
+- **Compact Gate Representation:** `GateOp` stores `2x2` (1Q) and `4x4` (2Q) read-only `local_matrix` operators (`I`, `X`, `Y`, `Z`, `H`, `S`, `T`, `RX`, `RY`, `RZ`, `CNOT`/`CX`, `CZ`, `SWAP`) without allocating `2^n x 2^n` dense matrices during circuit construction.
+- **Configurable Virtual Processors:** Versioned YAML schema (`schema_version: 1`) with strict validation (`extra="forbid"`), `line`, `ring`, `fully_connected`, and `custom` topologies, directed/undirected couplings, gate-set enforcement, and `ProcessorService`.
+- **Quantum Noise Engine & Mixed-State Simulation:** Depolarizing (1Q/2Q), amplitude damping, phase damping, asymmetric readout errors, and optional thermal relaxation (`T2 <= 2*T1`) executed via `AerSimulator(method="density_matrix")` with `transpile(..., optimization_level=0)` and density-matrix physicality validation (trace, Hermiticity, PSD).
+- **Numerical & Resource Safety:** Finite/shape/Hermiticity validation on public quantum state APIs, and memory preflight checks (`check_memory`) on low-level and service APIs before large allocations.
+- **Reproducible Experiment Persistence & CLI:** Atomic JSON persistence under `results/` with `circuit_specification`, processor/noise config hashes, provenance labels, process RSS, and Typer CLI (`doctor`, `processor validate`, `experiment run|list|show`).
 
 ## Installation
 
@@ -30,13 +23,21 @@ python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
 ```
 
+To regenerate the pinned dependency lock file:
+
+```bash
+python -m pip freeze --exclude-editable > requirements.lock
+```
+
 ## Quick Start (CLI)
 
 ```bash
 qplastic --help
 qplastic doctor
+qplastic processor validate configs/processors/ideal-2q.yaml
 qplastic experiment run superposition --backend aer --shots 4096 --seed 42
-qplastic experiment run bell-state --backend aer --shots 4096 --seed 42
+qplastic experiment run bell-state --processor configs/processors/ideal-2q.yaml --backend aer --shots 4096 --seed 42
+qplastic experiment run bell-state --processor configs/processors/ideal-2q.yaml --noise-profile configs/noise/depolarizing-low.yaml --backend aer --shots 4096 --seed 42
 qplastic experiment list
 qplastic experiment show <experiment-id>
 ```
@@ -45,9 +46,10 @@ qplastic experiment show <experiment-id>
 
 - [Architecture](docs/architecture.md)
 - [Mathematical Conventions](docs/mathematical_conventions.md)
-
-## Known Limitations
-
-- Ideal noiseless statevector simulation only; no gate/readout noise or decoherence channels are active in VQP 0.1.
-- Dense operator matrices in `reference_backend` scale as `4^n` and are capped at `8` qubits.
-- Only `superposition` and `bell-state` predefined experiments are exposed in VQP 0.1.
+- [Processor Configuration](docs/processor_configuration.md)
+- [Noise Models](docs/noise_models.md)
+- [Backends](docs/backends.md)
+- [Resource Limits](docs/resource_limits.md)
+- [Experiments](docs/experiments.md)
+- [Limitations](docs/limitations.md)
+- [Development Roadmap](docs/development_roadmap.md)
