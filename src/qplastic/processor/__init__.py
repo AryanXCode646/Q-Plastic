@@ -1,0 +1,23 @@
+# -*- coding: utf-8 -*-
+"""Processor package initializer.
+
+Exports the main API for loading, validating, applying topology, and executing
+circuits on configured virtual processors.
+"""
+
+from .config import ProcessorConfig
+from .service import ProcessorExecutionResult, ProcessorService
+from .topology import apply_topology, generate_fully_connected, generate_line, generate_ring
+from .validation import validate_circuit, validate_execution_limits
+
+__all__ = [
+    "ProcessorConfig",
+    "ProcessorService",
+    "ProcessorExecutionResult",
+    "validate_circuit",
+    "validate_execution_limits",
+    "apply_topology",
+    "generate_line",
+    "generate_ring",
+    "generate_fully_connected",
+]

@@ -1,0 +1,10 @@
+schema_version: 1
+
+noise:
+  enabled: true
+  provenance: ASSUMED
+  model: readout
+
+  readout:
+    p1_given_0: 0.15
+    p0_given_1: 0.05

@@ -1,0 +1,281 @@
+# -*- coding: utf-8 -*-
+"""Processor configuration schema and loader (Pydantic v2).
+
+The configuration is a YAML file defining a logical quantum processor:
+number of qubits, optional qubit identifiers, topology, allowed gates,
+simulation limits, and an optional noise-enabled flag.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import pathlib
+from typing import Dict, List, Literal, Optional, Set, Tuple
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+VALID_SINGLE_QUBIT_GATES: Set[str] = {"I", "X", "Y", "Z", "H", "S", "T", "RX", "RY", "RZ"}
+VALID_TWO_QUBIT_GATES: Set[str] = {"CNOT", "CZ", "SWAP"}
+
+_SINGLE_ALIASES: Dict[str, str] = {"ID": "I"}
+_TWO_ALIASES: Dict[str, str] = {"CX": "CNOT"}
+
+
+def _canon_single(name: str) -> str:
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Gate name must be a non-empty string")
+    up = name.strip().upper()
+    up = _SINGLE_ALIASES.get(up, up)
+    if up not in VALID_SINGLE_QUBIT_GATES:
+        raise ValueError(
+            f"Unsupported single-qubit gate {name!r}; allowed: {sorted(VALID_SINGLE_QUBIT_GATES)}"
+        )
+    return up
+
+
+def _canon_two(name: str) -> str:
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Gate name must be a non-empty string")
+    up = name.strip().upper()
+    up = _TWO_ALIASES.get(up, up)
+    if up not in VALID_TWO_QUBIT_GATES:
+        raise ValueError(
+            f"Unsupported two-qubit gate {name!r}; allowed: {sorted(VALID_TWO_QUBIT_GATES)}"
+        )
+    return up
+
+
+class Coupling(BaseModel):
+    """A coupling (edge) between two qubits.
+
+    ``qubits`` is a two-element list ``[a, b]``.
+    ``directed`` indicates whether the edge is directed (``a -> b``) or undirected.
+    ``gates`` lists two-qubit gate names permitted on this coupling.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    qubits: List[int] = Field(..., min_length=2, max_length=2)
+    directed: bool = False
+    gates: List[str] = Field(default_factory=list)
+
+    @field_validator("qubits")
+    @classmethod
+    def distinct_non_negative_qubits(cls, v: List[int]) -> List[int]:
+        if any(q < 0 for q in v):
+            raise ValueError(f"Coupling qubit indices must be >= 0, got {v}")
+        if v[0] == v[1]:
+            raise ValueError(f"Coupling cannot connect a qubit to itself: {v}")
+        return v
+
+    @field_validator("gates")
+    @classmethod
+    def valid_two_qubit_gates(cls, v: List[str]) -> List[str]:
+        return [_canon_two(g) for g in v]
+
+
+class Topology(BaseModel):
+    """Processor topology definition."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["line", "ring", "fully_connected", "custom"]
+    couplings: Optional[List[Coupling]] = None
+
+    @model_validator(mode="after")
+    def validate_couplings_presence(self) -> "Topology":
+        if self.type != "custom" and self.couplings is not None:
+            raise ValueError("Couplings should only be specified for 'custom' topology")
+        if self.type == "custom" and not self.couplings:
+            raise ValueError("Custom topology must provide at least one coupling")
+        return self
+
+
+class GateSet(BaseModel):
+    """Allowed gate names for the processor."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    single_qubit: List[str] = Field(..., min_length=1)
+    two_qubit: List[str] = Field(default_factory=list)
+
+    @field_validator("single_qubit")
+    @classmethod
+    def validate_single_gates(cls, v: List[str]) -> List[str]:
+        return [_canon_single(g) for g in v]
+
+    @field_validator("two_qubit")
+    @classmethod
+    def validate_two_gates(cls, v: List[str]) -> List[str]:
+        return [_canon_two(g) for g in v]
+
+
+class SimulationConfig(BaseModel):
+    """Simulation-related defaults and resource limits."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    default_backend: Literal["aer", "reference"] = "aer"
+    max_shots: Optional[int] = None
+    max_qubits: Optional[int] = None
+    precision: Literal["complex64", "complex128"] = "complex128"
+
+    @field_validator("max_shots", "max_qubits")
+    @classmethod
+    def positive_int(cls, v: Optional[int]) -> Optional[int]:
+        if v is not None and v <= 0:
+            raise ValueError("Simulation limit must be a positive integer")
+        return v
+
+
+class ProcessorNoiseFlag(BaseModel):
+    """Optional noise flag inside processor configuration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+
+
+class ProcessorBody(BaseModel):
+    """Core processor specification under the ``processor`` key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., min_length=1)
+    model_type: str = Field(..., min_length=1)
+    qubits: int = Field(..., ge=1)
+    qubit_ids: Optional[List[str]] = None
+    topology: Topology
+    gate_set: GateSet
+    simulation: SimulationConfig
+    noise: Optional[ProcessorNoiseFlag] = None
+
+    @model_validator(mode="after")
+    def validate_processor_consistency(self) -> "ProcessorBody":
+        if self.simulation.max_qubits is not None and self.qubits > self.simulation.max_qubits:
+            raise ValueError(
+                f"Processor declares {self.qubits} qubits, exceeding simulation.max_qubits "
+                f"({self.simulation.max_qubits})"
+            )
+
+        if self.qubit_ids is not None:
+            if len(self.qubit_ids) != self.qubits:
+                raise ValueError(
+                    f"qubit_ids length ({len(self.qubit_ids)}) must equal qubits ({self.qubits})"
+                )
+            if len(set(self.qubit_ids)) != len(self.qubit_ids) or any(
+                not qid.strip() for qid in self.qubit_ids
+            ):
+                raise ValueError("qubit_ids must be unique non-empty strings")
+
+        if self.topology.couplings is not None:
+            allowed_two = set(self.gate_set.two_qubit)
+            seen_directed: Set[Tuple[int, int]] = set()
+            seen_undirected: Set[Tuple[int, int]] = set()
+            for c in self.topology.couplings:
+                a, b = c.qubits
+                if a >= self.qubits or b >= self.qubits:
+                    raise ValueError(
+                        f"Coupling qubits {c.qubits} out of range for {self.qubits}-qubit processor"
+                    )
+                pair_undir = (min(a, b), max(a, b))
+                if c.directed:
+                    if (a, b) in seen_directed or pair_undir in seen_undirected:
+                        raise ValueError(f"Duplicate coupling for qubits {c.qubits}")
+                    seen_directed.add((a, b))
+                else:
+                    if (
+                        pair_undir in seen_undirected
+                        or (a, b) in seen_directed
+                        or (b, a) in seen_directed
+                    ):
+                        raise ValueError(f"Duplicate coupling for qubits {c.qubits}")
+                    seen_undirected.add(pair_undir)
+
+                for g in c.gates:
+                    if g not in allowed_two:
+                        raise ValueError(
+                            f"Coupling {c.qubits} permits gate '{g}' which is not in "
+                            f"gate_set.two_qubit ({sorted(allowed_two)})"
+                        )
+        return self
+
+
+class ProcessorConfig(BaseModel):
+    """Top-level processor configuration model."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1]
+    processor: ProcessorBody
+
+    @property
+    def name(self) -> str:
+        return self.processor.name
+
+    @property
+    def model_type(self) -> str:
+        return self.processor.model_type
+
+    @property
+    def qubits(self) -> int:
+        return self.processor.qubits
+
+    @property
+    def qubit_ids(self) -> List[str]:
+        if self.processor.qubit_ids is not None:
+            return list(self.processor.qubit_ids)
+        return [f"q{i}" for i in range(self.processor.qubits)]
+
+    @property
+    def topology(self) -> Topology:
+        return self.processor.topology
+
+    @property
+    def gate_set(self) -> GateSet:
+        return self.processor.gate_set
+
+    @property
+    def simulation(self) -> SimulationConfig:
+        return self.processor.simulation
+
+    @property
+    def noise_enabled(self) -> bool:
+        return bool(self.processor.noise.enabled) if self.processor.noise is not None else False
+
+    @classmethod
+    def load(cls, path: str | pathlib.Path) -> "ProcessorConfig":
+        """Load a YAML file and return a validated ``ProcessorConfig``."""
+        p = pathlib.Path(path).expanduser().resolve()
+        if not p.is_file():
+            raise FileNotFoundError(f"Processor configuration file not found: {p}")
+        with p.open("r", encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"Processor configuration must be a YAML mapping, got {type(data).__name__}"
+            )
+        return cls.model_validate(data)
+
+    def to_dict(self) -> Dict[str, object]:
+        """Return a JSON/YAML-serializable dictionary representation."""
+        return self.model_dump(mode="json")
+
+    def hash(self) -> str:
+        """Deterministic SHA-256 hash of the canonical YAML representation."""
+        canonical = yaml.safe_dump(self.to_dict(), sort_keys=True)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+__all__ = [
+    "ProcessorConfig",
+    "ProcessorBody",
+    "ProcessorNoiseFlag",
+    "Coupling",
+    "Topology",
+    "GateSet",
+    "SimulationConfig",
+    "VALID_SINGLE_QUBIT_GATES",
+    "VALID_TWO_QUBIT_GATES",
+]

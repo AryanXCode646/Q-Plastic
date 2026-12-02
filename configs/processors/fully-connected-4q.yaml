@@ -1,0 +1,35 @@
+schema_version: 1
+
+processor:
+  name: qplastic-fully-connected-4q
+  model_type: ideal_logical
+  qubits: 4
+
+  topology:
+    type: fully_connected
+
+  gate_set:
+    single_qubit:
+      - id
+      - x
+      - y
+      - z
+      - h
+      - s
+      - t
+      - rx
+      - ry
+      - rz
+    two_qubit:
+      - cx
+      - cz
+      - swap
+
+  simulation:
+    default_backend: aer
+    max_shots: 100000
+    max_qubits: 6
+    precision: complex128
+
+  noise:
+    enabled: false

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qplastic"
-version = "0.1.0"
-description = "Q-Plastic: Virtual Quantum Processor Platform"
+version = "0.2.0"
+description = "Q-Plastic: Configurable Virtual Quantum Processor Platform"
 readme = "README.md"
 authors = [{name = "Aryan XCode"}]
 requires-python = ">=3.12"
@@ -19,12 +19,16 @@ dependencies = [
     "qiskit-aer>=0.13",
     "numpy>=1.26",
     "scipy>=1.12",
-    "matplotlib>=3.8",
     "typer>=0.9",
     "psutil>=5.9",
+    "pydantic>=2.0",
+    "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]
+viz = [
+    "matplotlib>=3.8",
+]
 dev = [
     "pytest>=7.0",
     "ruff>=0.1",

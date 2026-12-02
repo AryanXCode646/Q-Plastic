@@ -8,13 +8,37 @@ qubit (leftmost Kronecker factor).
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
+
+from ..core.resource_limits import check_memory
+
+
+def _as_finite_complex_array(values: np.ndarray, *, name: str = "array") -> np.ndarray:
+    """Convert ``values`` to ``complex128`` and reject any NaN or Inf entries."""
+    arr = np.asarray(values, dtype=np.complex128)
+    if arr.size == 0:
+        raise ValueError(f"{name} must not be empty")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError(f"{name} contains non-finite values (NaN or Inf)")
+    return arr
+
+
+def _validate_atol(atol: float) -> float:
+    if isinstance(atol, bool):
+        raise ValueError(f"Tolerance must be a non-negative float, got {atol!r}")
+    val = float(atol)
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError(f"Tolerance must be finite and >= 0, got {atol!r}")
+    return val
 
 
 def zero_state(n_qubits: int) -> np.ndarray:
     """Return the computational basis state ``|0...0>`` for ``n_qubits``."""
-    if n_qubits < 1:
-        raise ValueError("n_qubits must be >= 1")
+    if isinstance(n_qubits, bool) or not isinstance(n_qubits, int) or n_qubits < 1:
+        raise ValueError("n_qubits must be an integer >= 1")
+    check_memory(n_qubits, method="statevector", precision="complex128")
     state = np.zeros(2**n_qubits, dtype=np.complex128)
     state[0] = 1.0 + 0.0j
     return state
@@ -22,9 +46,14 @@ def zero_state(n_qubits: int) -> np.ndarray:
 
 def basis_state(bitstring: str) -> np.ndarray:
     """Return the computational basis vector for a bitstring such as ``'01'``."""
-    if not bitstring or any(ch not in ("0", "1") for ch in bitstring):
+    if (
+        not isinstance(bitstring, str)
+        or not bitstring
+        or any(ch not in ("0", "1") for ch in bitstring)
+    ):
         raise ValueError(f"Invalid computational basis bitstring: {bitstring!r}")
     n_qubits = len(bitstring)
+    check_memory(n_qubits, method="statevector", precision="complex128")
     idx = int(bitstring, 2)
     state = np.zeros(2**n_qubits, dtype=np.complex128)
     state[idx] = 1.0 + 0.0j
@@ -39,18 +68,21 @@ def tensor_product(*states: np.ndarray) -> np.ndarray:
     """
     if not states:
         raise ValueError("At least one state vector required")
-    result = np.asarray(states[0], dtype=np.complex128)
+    result = _as_finite_complex_array(states[0], name="state")
     for s in states[1:]:
-        result = np.kron(result, np.asarray(s, dtype=np.complex128))
+        arr = _as_finite_complex_array(s, name="state")
+        result = np.kron(result, arr)
     return result
 
 
 def normalize(state: np.ndarray) -> np.ndarray:
     """Return a normalized copy of ``state``.
 
-    Raises ``ValueError`` if the norm is zero.
+    Raises ``ValueError`` if ``state`` contains non-finite values or has zero norm.
     """
-    arr = np.asarray(state, dtype=np.complex128)
+    arr = _as_finite_complex_array(state, name="statevector")
+    if arr.ndim != 1:
+        raise ValueError(f"Statevector must be 1D, got shape {arr.shape}")
     norm = float(np.linalg.norm(arr))
     if norm == 0.0:
         raise ValueError("Zero-norm state cannot be normalized")
@@ -59,8 +91,11 @@ def normalize(state: np.ndarray) -> np.ndarray:
 
 def is_normalized(state: np.ndarray, atol: float = 1e-9) -> bool:
     """Check whether ``state`` is normalized within absolute tolerance ``atol``."""
-    arr = np.asarray(state, dtype=np.complex128)
-    return bool(abs(float(np.linalg.norm(arr)) - 1.0) <= atol)
+    tol = _validate_atol(atol)
+    arr = _as_finite_complex_array(state, name="statevector")
+    if arr.ndim != 1:
+        raise ValueError(f"Statevector must be 1D, got shape {arr.shape}")
+    return bool(abs(float(np.linalg.norm(arr)) - 1.0) <= tol)
 
 
 def state_equal(state1: np.ndarray, state2: np.ndarray, atol: float = 1e-9) -> bool:
@@ -69,25 +104,28 @@ def state_equal(state1: np.ndarray, state2: np.ndarray, atol: float = 1e-9) -> b
     The vectors are considered equal if there exists a complex scalar ``phase``
     with ``|phase| = 1`` such that ``state1 ≈ phase * state2`` within ``atol``.
     """
-    s1 = np.asarray(state1, dtype=np.complex128)
-    s2 = np.asarray(state2, dtype=np.complex128)
+    tol = _validate_atol(atol)
+    s1 = _as_finite_complex_array(state1, name="state1")
+    s2 = _as_finite_complex_array(state2, name="state2")
     if s1.shape != s2.shape:
         return False
-    idx = np.flatnonzero(np.abs(s2) > atol)
+    idx = np.flatnonzero(np.abs(s2) > tol)
     if idx.size == 0:
-        return bool(np.allclose(s1, s2, atol=atol))
+        return bool(np.allclose(s1, s2, atol=tol))
     first = idx[0]
-    if abs(s1.flat[first]) <= atol:
+    if abs(s1.flat[first]) <= tol:
         return False
     phase = s1.flat[first] / s2.flat[first]
-    if not np.isclose(abs(phase), 1.0, atol=atol):
+    if not np.isclose(abs(phase), 1.0, atol=tol):
         return False
-    return bool(np.allclose(s1, phase * s2, atol=atol))
+    return bool(np.allclose(s1, phase * s2, atol=tol))
 
 
 def probability_distribution(state: np.ndarray) -> np.ndarray:
-    """Return the probability of each computational basis state."""
-    arr = np.asarray(state, dtype=np.complex128)
+    """Return the probability of each computational basis state (normalizes internally)."""
+    arr = _as_finite_complex_array(state, name="statevector")
+    if arr.ndim != 1:
+        raise ValueError(f"Statevector must be 1D, got shape {arr.shape}")
     probs = np.abs(arr) ** 2
     total = float(probs.sum())
     if total == 0.0:
@@ -102,24 +140,41 @@ def probability_dict(state: np.ndarray, n_qubits: int | None = None) -> dict[str
     probs = probability_distribution(state)
     if n_qubits is None:
         n_qubits = int(round(np.log2(len(probs))))
+    if isinstance(n_qubits, bool) or not isinstance(n_qubits, int) or n_qubits < 1:
+        raise ValueError("n_qubits must be an integer >= 1")
     if 2**n_qubits != len(probs):
         raise ValueError("Statevector length does not match 2**n_qubits")
     return {format(i, f"0{n_qubits}b"): float(probs[i]) for i in range(len(probs))}
 
 
-def expectation_value(state: np.ndarray, operator: np.ndarray) -> float:
-    """Return the real expectation value ``<psi|O|psi>`` for a Hermitian operator."""
-    s = np.asarray(state, dtype=np.complex128)
-    op = np.asarray(operator, dtype=np.complex128)
-    if op.shape != (s.size, s.size):
+def expectation_value(state: np.ndarray, operator: np.ndarray, *, atol: float = 1e-9) -> float:
+    """Return the real expectation value ``<psi|O|psi>`` for a Hermitian operator.
+
+    Requires ``state`` to be a normalized 1D vector and ``operator`` to be a
+    finite Hermitian matrix of compatible shape within ``atol``.
+    """
+    tol = _validate_atol(atol)
+    s = _as_finite_complex_array(state, name="statevector")
+    op = _as_finite_complex_array(operator, name="operator")
+    if s.ndim != 1:
+        raise ValueError(f"Statevector must be 1D, got shape {s.shape}")
+    if not is_normalized(s, atol=max(tol, 1e-7)):
+        raise ValueError("Statevector must be normalized for expectation_value")
+    if op.ndim != 2 or op.shape != (s.size, s.size):
         raise ValueError(f"Operator shape {op.shape} incompatible with state size {s.size}")
+    if not np.allclose(op, op.conj().T, atol=tol):
+        raise ValueError("Operator must be Hermitian within tolerance for real expectation value")
     val = np.vdot(s, op @ s)
+    if abs(float(np.imag(val))) > max(tol, 1e-8):
+        raise ValueError(
+            f"Expectation value has non-negligible imaginary component: {np.imag(val)}"
+        )
     return float(np.real(val))
 
 
 def reduced_density_matrix_two_qubit(state: np.ndarray, keep_qubit: int = 0) -> np.ndarray:
     """Compute the 2x2 reduced density matrix of a two-qubit pure state."""
-    s = normalize(np.asarray(state, dtype=np.complex128))
+    s = normalize(state)
     if s.shape != (4,):
         raise ValueError(
             "reduced_density_matrix_two_qubit requires a 2-qubit statevector of shape (4,)"
@@ -134,13 +189,15 @@ def reduced_density_matrix_two_qubit(state: np.ndarray, keep_qubit: int = 0) -> 
 
 def purity(rho: np.ndarray) -> float:
     """Return ``Tr(rho^2)`` for a density matrix."""
-    r = np.asarray(rho, dtype=np.complex128)
+    r = _as_finite_complex_array(rho, name="density_matrix")
+    if r.ndim != 2 or r.shape[0] != r.shape[1]:
+        raise ValueError(f"Density matrix must be square 2D, got shape {r.shape}")
     return float(np.real(np.trace(r @ r)))
 
 
 def concurrence_two_qubit(state: np.ndarray) -> float:
     """Compute Wootters concurrence ``2*|a00*a11 - a01*a10|`` for a 2-qubit pure state."""
-    s = normalize(np.asarray(state, dtype=np.complex128))
+    s = normalize(state)
     if s.shape != (4,):
         raise ValueError("concurrence_two_qubit requires a 2-qubit statevector of shape (4,)")
     a00, a01, a10, a11 = s[0], s[1], s[2], s[3]

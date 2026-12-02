@@ -1,0 +1,12 @@
+schema_version: 1
+
+noise:
+  enabled: true
+  provenance: ASSUMED
+  model: depolarizing
+
+  single_qubit:
+    probability: 0.001
+
+  two_qubit:
+    probability: 0.01

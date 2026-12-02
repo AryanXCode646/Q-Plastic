@@ -62,3 +62,15 @@ def test_gate_identities_and_transformations() -> None:
     assert np.allclose(CNOT @ CNOT, np.eye(4))
     assert np.allclose(CZ @ CZ, np.eye(4))
     assert np.allclose(SWAP @ SWAP, np.eye(4))
+
+
+def test_gate_arrays_immutable_and_angle_validation() -> None:
+    with pytest.raises(ValueError):
+        X[0, 0] = 99.0 + 0.0j
+    for bad in (float("nan"), float("inf"), float("-inf"), True):
+        with pytest.raises(ValueError):
+            rotation_x(bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            rotation_y(bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            rotation_z(bad)  # type: ignore[arg-type]

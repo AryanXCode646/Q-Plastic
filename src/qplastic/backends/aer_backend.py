@@ -1,20 +1,35 @@
-"""Aer backend for executing quantum circuits.
+"""Aer backend for executing ideal and noisy quantum circuits.
 
-Provides a thin wrapper around ``qiskit_aer.AerSimulator`` that accepts the list
-of :class:`~qplastic.quantum.circuits.GateOp` objects produced by the circuit
-builder and returns measurement counts and the final statevector in Q-Plastic's
-canonical big-endian qubit order ``|q0 q1 ... q_{n-1}>``.
+Provides wrappers around ``qiskit_aer.AerSimulator`` that accept lists of
+:class:`~qplastic.quantum.circuits.GateOp` objects and return measurement counts
+and state representations in Q-Plastic's canonical big-endian qubit order
+``|q0 q1 ... q_{n-1}>``.
 """
 
 from __future__ import annotations
 
-from typing import Dict, List, Tuple
+from dataclasses import dataclass
+from typing import Any, Dict, List, Tuple
 
 import numpy as np
-from qiskit import QuantumCircuit
+from qiskit import QuantumCircuit, transpile
 from qiskit_aer import AerSimulator
+from qiskit_aer.noise import NoiseModel
 
+from ..core.resource_limits import check_memory
+from ..noise.validation import validate_density_matrix
 from ..quantum.circuits import GateOp
+
+
+@dataclass
+class NoisyExecutionResult:
+    """Result returned by :func:`execute_noisy_circuit`."""
+
+    counts: Dict[str, int]
+    density_matrix: np.ndarray
+    simulator_method: str
+    transpiled_gate_counts: Dict[str, int]
+    density_validation: Dict[str, Any]
 
 
 def _gateop_to_qiskit(gate: GateOp, qc: QuantumCircuit) -> None:
@@ -53,20 +68,38 @@ def _gateop_to_qiskit(gate: GateOp, qc: QuantumCircuit) -> None:
         raise ValueError(f"Unsupported gate for Aer backend: {name}")
 
 
+def _bit_reverse(idx: int, n_qubits: int) -> int:
+    rev = 0
+    for b in range(n_qubits):
+        if (idx >> b) & 1:
+            rev |= 1 << (n_qubits - 1 - b)
+    return rev
+
+
 def _qiskit_sv_to_big_endian(sv: np.ndarray, n_qubits: int) -> np.ndarray:
     """Convert Qiskit little-endian statevector ``|q_{n-1}...q0>`` to ``|q0...q_{n-1}>``."""
     if n_qubits == 1:
         return np.asarray(sv, dtype=np.complex128)
     dim = 2**n_qubits
-    out = np.zeros(dim, dtype=np.complex128)
-    for qiskit_idx in range(dim):
-        # Reverse bit order of qiskit_idx over n_qubits bits
-        big_idx = 0
-        for b in range(n_qubits):
-            if (qiskit_idx >> b) & 1:
-                big_idx |= 1 << (n_qubits - 1 - b)
-        out[big_idx] = sv[qiskit_idx]
-    return out
+    perm = [_bit_reverse(i, n_qubits) for i in range(dim)]
+    return np.asarray(sv, dtype=np.complex128)[perm]
+
+
+def _qiskit_dm_to_big_endian(dm: np.ndarray, n_qubits: int) -> np.ndarray:
+    """Convert Qiskit little-endian density matrix to ``|q0...q_{n-1}>``."""
+    mat = np.asarray(dm, dtype=np.complex128)
+    if n_qubits == 1:
+        return mat
+    dim = 2**n_qubits
+    perm = [_bit_reverse(i, n_qubits) for i in range(dim)]
+    return mat[np.ix_(perm, perm)]
+
+
+def _build_qiskit_circuit(gate_ops: List[GateOp], n_qubits: int) -> QuantumCircuit:
+    qc = QuantumCircuit(n_qubits, n_qubits)
+    for op in gate_ops:
+        _gateop_to_qiskit(op, qc)
+    return qc
 
 
 def execute_circuit(
@@ -76,20 +109,19 @@ def execute_circuit(
     shots: int = 1024,
     seed: int | None = None,
 ) -> Tuple[Dict[str, int], np.ndarray]:
-    """Execute a circuit locally on the Qiskit Aer statevector simulator.
+    """Execute an ideal circuit locally on the Qiskit Aer statevector simulator.
 
     Returns ``(counts, final_state)`` where ``counts`` keys are big-endian
     bitstrings ``q0 q1 ... q_{n-1}`` and ``final_state`` is the pre-measurement
     statevector in canonical big-endian order.
     """
-    if n_qubits < 1:
-        raise ValueError("n_qubits must be >= 1")
-    if shots < 1:
-        raise ValueError("shots must be >= 1")
+    if isinstance(n_qubits, bool) or not isinstance(n_qubits, int) or n_qubits < 1:
+        raise ValueError("n_qubits must be an integer >= 1")
+    if isinstance(shots, bool) or not isinstance(shots, int) or shots < 1:
+        raise ValueError("shots must be an integer >= 1")
+    check_memory(n_qubits, method="statevector")
 
-    qc = QuantumCircuit(n_qubits, n_qubits)
-    for op in gate_ops:
-        _gateop_to_qiskit(op, qc)
+    qc = _build_qiskit_circuit(gate_ops, n_qubits)
     qc.save_statevector()
     qc.measure(range(n_qubits), range(n_qubits))
 
@@ -103,7 +135,6 @@ def execute_circuit(
         raise RuntimeError(f"Aer simulation failed: {result.status}")
 
     raw_counts = result.get_counts(qc)
-    # Qiskit bitstrings are c_{n-1}...c_0; reverse to match logical q_0...q_{n-1}.
     counts = {bitstr[::-1]: int(count) for bitstr, count in raw_counts.items()}
 
     raw_sv = np.asarray(result.get_statevector(qc).data, dtype=np.complex128)
@@ -111,4 +142,57 @@ def execute_circuit(
     return counts, final_state
 
 
-__all__ = ["execute_circuit"]
+def execute_noisy_circuit(
+    gate_ops: List[GateOp],
+    n_qubits: int,
+    *,
+    noise_model: NoiseModel,
+    shots: int = 1024,
+    seed: int | None = None,
+) -> NoisyExecutionResult:
+    """Execute a noisy circuit on the Qiskit Aer density-matrix simulator.
+
+    Transpiles with ``optimization_level=0`` so circuit gates are preserved and
+    mapped onto instructions targeted by ``noise_model``. Saves the pre-measurement
+    density matrix in canonical big-endian order and validates its physical
+    properties (trace, Hermiticity, positive semidefiniteness).
+    """
+    if isinstance(n_qubits, bool) or not isinstance(n_qubits, int) or n_qubits < 1:
+        raise ValueError("n_qubits must be an integer >= 1")
+    if isinstance(shots, bool) or not isinstance(shots, int) or shots < 1:
+        raise ValueError("shots must be an integer >= 1")
+    check_memory(n_qubits, method="density")
+
+    qc = _build_qiskit_circuit(gate_ops, n_qubits)
+    backend = AerSimulator(method="density_matrix", noise_model=noise_model)
+    tqc = transpile(qc, backend=backend, optimization_level=0)
+    transpiled_counts = {str(k): int(v) for k, v in tqc.count_ops().items()}
+
+    tqc.save_density_matrix()
+    tqc.measure(range(n_qubits), range(n_qubits))
+
+    run_kwargs: dict = {"shots": shots}
+    if seed is not None:
+        run_kwargs["seed_simulator"] = seed
+
+    result = backend.run(tqc, **run_kwargs).result()
+    if not result.success:
+        raise RuntimeError(f"Aer noisy simulation failed: {result.status}")
+
+    raw_counts = result.get_counts(tqc)
+    counts = {bitstr[::-1]: int(count) for bitstr, count in raw_counts.items()}
+
+    raw_dm = np.asarray(result.data(0)["density_matrix"], dtype=np.complex128)
+    dm_big = _qiskit_dm_to_big_endian(raw_dm, n_qubits)
+    dm_val = validate_density_matrix(dm_big)
+
+    return NoisyExecutionResult(
+        counts=counts,
+        density_matrix=dm_big,
+        simulator_method="density_matrix",
+        transpiled_gate_counts=transpiled_counts,
+        density_validation=dm_val,
+    )
+
+
+__all__ = ["execute_circuit", "execute_noisy_circuit", "NoisyExecutionResult"]
