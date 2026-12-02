@@ -22,7 +22,11 @@ Noise profiles are configured via YAML (`schema_version: 1`) and validated by `N
 
 ## Composition & Placement
 
-Channels are composed per gate in `composition_order` (default: `depolarizing`, `amplitude_damping`, `phase_damping`, `thermal_relaxation`). `execute_noisy_circuit` transpiles with `optimization_level=0` so intended gates receive their configured errors without silent gate elimination.
+- Single-channel `model` values (`depolarizing`, `amplitude_damping`, `phase_damping`, `readout`, `thermal_relaxation`) strictly forbid unrelated channel fields.
+- Quantum gate channels are composed per gate in `composition_order`. When omitted, `composition_order` is canonically derived from the active quantum channels; when supplied, it must contain each active quantum channel exactly once with no duplicates or missing/inactive entries.
+- `target_gates` fields validate instruction names, 1Q/2Q arity, and uniqueness; an explicitly empty `target_gates: []` is rejected rather than silently defaulted.
+- `execute_noisy_circuit` transpiles with `optimization_level=0` so intended gates receive their configured errors without silent gate elimination.
+- `build_aer_noise_details` records `effective_channels`, `target_instructions`, `effective_noise_applied`, and `zero_parameter_only`, distinguishing disabled noise (`enabled: false`) from explicit zero-probability noise (`probability: 0.0`).
 
 ## Provenance Labels
 

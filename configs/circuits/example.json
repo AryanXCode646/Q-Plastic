@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "name": "bell-example",
+  "n_qubits": 2,
+  "operations": [
+    {"gate": "H", "targets": [0], "params": []},
+    {"gate": "CNOT", "targets": [0, 1], "params": []}
+  ],
+  "measurements": [0, 1]
+}

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pathlib
 from dataclasses import dataclass
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Sequence
 
 import numpy as np
 
@@ -18,8 +18,8 @@ from ..backends.aer_backend import execute_circuit
 from ..backends.reference_backend import execute_reference
 from ..core.resource_limits import check_memory
 from ..quantum.circuits import GateOp
-from .config import ProcessorConfig
-from .topology import apply_topology
+from .config import Coupling, ProcessorConfig
+from .topology import resolve_topology
 from .validation import validate_circuit, validate_execution_limits
 
 
@@ -46,7 +46,12 @@ class ProcessorService:
 
     def __init__(self, config: ProcessorConfig) -> None:
         self.config = config
-        apply_topology(self.config)
+        self._couplings: List[Coupling] = resolve_topology(self.config)
+
+    @property
+    def couplings(self) -> List[Coupling]:
+        """Return the resolved runtime couplings without mutating ``self.config``."""
+        return list(self._couplings)
 
     @classmethod
     def from_yaml(cls, path: str | pathlib.Path) -> "ProcessorService":
@@ -61,14 +66,8 @@ class ProcessorService:
         shots: Optional[int] = None,
         method: str = "statevector",
     ) -> int:
-        """Validate circuit, shot/qubit limits, and memory footprint."""
-        eff_qubits = (
-            n_qubits
-            if n_qubits is not None
-            else max((max(op.targets) for op in gate_ops), default=-1) + 1
-        )
-        eff_qubits = max(eff_qubits, 1)
-        validate_circuit(gate_ops, self.config)
+        """Validate circuit width, operations, shot/qubit limits, and memory footprint."""
+        eff_qubits = validate_circuit(gate_ops, self.config, n_qubits=n_qubits)
         validate_execution_limits(self.config, shots=shots, n_qubits=eff_qubits)
         mem_method: Literal["statevector", "density"] = (
             "density" if method == "density_matrix" else "statevector"
@@ -89,6 +88,7 @@ class ProcessorService:
         shots: int = 1024,
         seed: Optional[int] = None,
         noise_model: Any = None,
+        measurements: Optional[Sequence[int]] = None,
     ) -> ProcessorExecutionResult:
         """Validate and execute ``gate_ops`` on the configured processor."""
         chosen_backend = (backend or self.config.simulation.default_backend).strip().lower()
@@ -110,6 +110,7 @@ class ProcessorService:
                     noise_model=noise_model,
                     shots=shots,
                     seed=seed,
+                    measurements=measurements,
                 )
                 return ProcessorExecutionResult(
                     processor_name=self.config.name,
@@ -125,7 +126,9 @@ class ProcessorService:
                     transpiled_gate_counts=noisy_res.transpiled_gate_counts,
                     density_validation=noisy_res.density_validation,
                 )
-            counts, sv = execute_circuit(gate_ops, eff_qubits, shots=shots, seed=seed)
+            counts, sv = execute_circuit(
+                gate_ops, eff_qubits, shots=shots, seed=seed, measurements=measurements
+            )
             return ProcessorExecutionResult(
                 processor_name=self.config.name,
                 processor_hash=self.config.hash(),

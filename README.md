@@ -1,18 +1,18 @@
-# Q-Plastic VQP 0.2
+# Q-Plastic VQP 0.2.1
 
-**Quantum Plasticity — Configurable Virtual Quantum Processor (VQP 0.2)**
+**Quantum Plasticity — Configurable Virtual Quantum Processor (VQP 0.2.1)**
 
-Q-Plastic VQP 0.2 is a local, CPU-based **ideal and noisy virtual quantum processor platform** implemented in Python using Qiskit Aer (`statevector` and `density_matrix` methods) and an independent NumPy local-gate reference backend.
+Q-Plastic VQP 0.2.1 is a local, CPU-based **ideal and noisy virtual quantum processor platform** implemented in Python using Qiskit Aer (`statevector` and `density_matrix` methods) and an independent NumPy local-gate reference backend.
 
-> **Scientific Scope Notice:** Q-Plastic VQP 0.2 performs classical numerical simulation of ideal quantum mechanics and explicitly configured error channels on a conventional CPU. It is **not** physical quantum hardware, **not** a calibrated digital twin of physical superconducting hardware, and **not** a claim of quantum advantage or fabrication readiness.
+> **Scientific Scope Notice:** Q-Plastic VQP 0.2.1 performs classical numerical simulation of ideal quantum mechanics and explicitly configured error channels on a conventional CPU. It is **not** physical quantum hardware, **not** a calibrated digital twin of physical superconducting hardware, and **not** a claim of quantum advantage or fabrication readiness.
 
-## Implemented Capabilities (VQP 0.2)
+## Implemented Capabilities (VQP 0.2.1)
 
-- **Compact Gate Representation:** `GateOp` stores `2x2` (1Q) and `4x4` (2Q) read-only `local_matrix` operators (`I`, `X`, `Y`, `Z`, `H`, `S`, `T`, `RX`, `RY`, `RZ`, `CNOT`/`CX`, `CZ`, `SWAP`) without allocating `2^n x 2^n` dense matrices during circuit construction.
-- **Configurable Virtual Processors:** Versioned YAML schema (`schema_version: 1`) with strict validation (`extra="forbid"`), `line`, `ring`, `fully_connected`, and `custom` topologies, directed/undirected couplings, gate-set enforcement, and `ProcessorService`.
-- **Quantum Noise Engine & Mixed-State Simulation:** Depolarizing (1Q/2Q), amplitude damping, phase damping, asymmetric readout errors, and optional thermal relaxation (`T2 <= 2*T1`) executed via `AerSimulator(method="density_matrix")` with `transpile(..., optimization_level=0)` and density-matrix physicality validation (trace, Hermiticity, PSD).
-- **Numerical & Resource Safety:** Finite/shape/Hermiticity validation on public quantum state APIs, and memory preflight checks (`check_memory`) on low-level and service APIs before large allocations.
-- **Reproducible Experiment Persistence & CLI:** Atomic JSON persistence under `results/` with `circuit_specification`, processor/noise config hashes, provenance labels, process RSS, and Typer CLI (`doctor`, `processor validate`, `experiment run|list|show`).
+- **Immutable Compact Gate Representation:** `GateOp` is a frozen, self-validating dataclass storing `2x2` (1Q) and `4x4` (2Q) bytes-backed immutable `local_matrix` operators (`I`, `X`, `Y`, `Z`, `H`, `S`, `T`, `RX`, `RY`, `RZ`, `CNOT`/`CX`, `CZ`, `SWAP`) without allocating `2^n x 2^n` dense matrices during circuit construction.
+- **Configurable Virtual Processors:** Versioned YAML schema (`schema_version: 1`) with strict validation (`extra="forbid"`), non-mutating `resolve_topology` for `line`, `ring`, `fully_connected`, and `custom` topologies, directed/undirected couplings, strict capacity/width enforcement ($1 \le n_{\text{circuit}} \le n_{\text{processor}}$), and `ProcessorService`.
+- **Quantum Noise Engine & Mixed-State Simulation:** Depolarizing (1Q/2Q), amplitude damping, phase damping, asymmetric readout errors, and thermal relaxation (`T2 <= 2*T1`) with strict model/channel/target-gate validation, canonical `composition_order`, `AerSimulator(method="density_matrix")` (`optimization_level=0`), and physical density-matrix validation.
+- **Numerical & Resource Safety:** Finite/shape/Hermiticity/trace/PSD validation on density-matrix and fidelity APIs, `complex128` end-to-end precision, and memory preflight checks (`check_memory`, `check_array_allocation`) before large allocations.
+- **Reproducible Experiment Persistence, Replay & CLI:** Atomic JSON persistence under `results/` with `circuit_specification`, processor/noise config hashes, noise provenance, process RSS status, and Typer CLI (`doctor`, `processor validate`, `circuit validate|run`, `experiment run|list|show|replay`).
 
 ## Installation
 
@@ -35,11 +35,14 @@ python -m pip freeze --exclude-editable > requirements.lock
 qplastic --help
 qplastic doctor
 qplastic processor validate configs/processors/ideal-2q.yaml
+qplastic circuit validate configs/circuits/example.json --processor configs/processors/ideal-2q.yaml
+qplastic circuit run configs/circuits/example.json --processor configs/processors/ideal-2q.yaml --backend aer --shots 4096 --seed 42
 qplastic experiment run superposition --backend aer --shots 4096 --seed 42
 qplastic experiment run bell-state --processor configs/processors/ideal-2q.yaml --backend aer --shots 4096 --seed 42
 qplastic experiment run bell-state --processor configs/processors/ideal-2q.yaml --noise-profile configs/noise/depolarizing-low.yaml --backend aer --shots 4096 --seed 42
 qplastic experiment list
 qplastic experiment show <experiment-id>
+qplastic experiment replay <experiment-id>
 ```
 
 ## Documentation

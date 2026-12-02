@@ -38,38 +38,62 @@ def generate_line(cfg: ProcessorConfig) -> List[Coupling]:
 
 
 def generate_ring(cfg: ProcessorConfig) -> List[Coupling]:
-    """Generate a ring topology (line plus wrap‑around edge)."""
+    """Generate a ring topology (line plus wrap-around edge for ``n >= 3``).
+
+    - ``n == 1``: 0 edges (no 2-qubit couplings possible).
+    - ``n == 2``: 1 undirected edge ``[0, 1]`` (avoids duplicate reversed ``[1, 0]``).
+    - ``n >= 3``: ``n`` undirected edges forming a closed cycle.
+    """
     n = cfg.qubits
-    gates = cfg.gate_set.two_qubit
+    gates = list(cfg.gate_set.two_qubit)
+    if n <= 1:
+        return []
     couplings = generate_line(cfg)
-    if n > 1:
+    if n >= 3:
         couplings.append(Coupling(qubits=[n - 1, 0], directed=False, gates=gates))
     return couplings
 
 
 def generate_fully_connected(cfg: ProcessorConfig) -> List[Coupling]:
-    """Generate a fully connected topology (all‑to‑all)."""
+    """Generate a fully connected topology (all-to-all)."""
     return _make_couplings(cfg.qubits, cfg.gate_set.two_qubit)
 
 
-def apply_topology(cfg: ProcessorConfig) -> None:
-    """Populate ``cfg.topology.couplings`` for non‑custom topologies.
+def resolve_topology(cfg: ProcessorConfig) -> List[Coupling]:
+    """Derive the runtime list of couplings without mutating ``cfg``.
 
-    This mutates the config in‑place. It is idempotent – if couplings already
-    exist they are left unchanged.
+    For ``custom`` topology, returns a copy of ``cfg.topology.couplings``.
+    For ``line``, ``ring``, and ``fully_connected``, deterministically generates
+    the corresponding couplings.
+    """
+    if cfg.topology.type == "custom":
+        return list(cfg.topology.couplings or [])
+    if cfg.topology.type == "line":
+        return generate_line(cfg)
+    if cfg.topology.type == "ring":
+        return generate_ring(cfg)
+    if cfg.topology.type == "fully_connected":
+        return generate_fully_connected(cfg)
+    raise ValueError(f"Unsupported topology type: {cfg.topology.type}")
+
+
+def apply_topology(cfg: ProcessorConfig) -> None:
+    """Populate ``cfg.topology.couplings`` for non-custom topologies.
+
+    Deprecated in favor of non-mutating :func:`resolve_topology`; retained for
+    backward compatibility.
     """
     if cfg.topology.type == "custom":
         return
     if cfg.topology.couplings is not None:
         return  # already set
-    if cfg.topology.type == "line":
-        cfg.topology.couplings = generate_line(cfg)
-    elif cfg.topology.type == "ring":
-        cfg.topology.couplings = generate_ring(cfg)
-    elif cfg.topology.type == "fully_connected":
-        cfg.topology.couplings = generate_fully_connected(cfg)
-    else:
-        raise ValueError(f"Unsupported topology type: {cfg.topology.type}")
+    cfg.topology.couplings = resolve_topology(cfg)
 
 
-__all__ = ["apply_topology", "generate_line", "generate_ring", "generate_fully_connected"]
+__all__ = [
+    "apply_topology",
+    "resolve_topology",
+    "generate_line",
+    "generate_ring",
+    "generate_fully_connected",
+]

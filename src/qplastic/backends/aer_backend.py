@@ -9,7 +9,7 @@ and state representations in Q-Plastic's canonical big-endian qubit order
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from qiskit import QuantumCircuit, transpile
@@ -95,8 +95,26 @@ def _qiskit_dm_to_big_endian(dm: np.ndarray, n_qubits: int) -> np.ndarray:
     return mat[np.ix_(perm, perm)]
 
 
-def _build_qiskit_circuit(gate_ops: List[GateOp], n_qubits: int) -> QuantumCircuit:
-    qc = QuantumCircuit(n_qubits, n_qubits)
+def _resolve_measurements(measurements: Optional[Sequence[int]], n_qubits: int) -> List[int]:
+    if measurements is None:
+        return list(range(n_qubits))
+    if isinstance(measurements, (str, bytes)) or len(measurements) == 0:
+        raise ValueError("measurements must be a non-empty sequence of qubit indices")
+    out: List[int] = []
+    for q in measurements:
+        if isinstance(q, bool) or not isinstance(q, int) or q < 0 or q >= n_qubits:
+            raise ValueError(f"Measurement qubit {q!r} out of range for {n_qubits}-qubit circuit")
+        out.append(q)
+    if len(set(out)) != len(out):
+        raise ValueError(f"Duplicate qubits in measurements: {list(measurements)}")
+    return out
+
+
+def _build_qiskit_circuit(
+    gate_ops: List[GateOp], n_qubits: int, n_clbits: Optional[int] = None
+) -> QuantumCircuit:
+    clbits = n_qubits if n_clbits is None else n_clbits
+    qc = QuantumCircuit(n_qubits, clbits)
     for op in gate_ops:
         _gateop_to_qiskit(op, qc)
     return qc
@@ -108,22 +126,25 @@ def execute_circuit(
     *,
     shots: int = 1024,
     seed: int | None = None,
+    measurements: Optional[Sequence[int]] = None,
 ) -> Tuple[Dict[str, int], np.ndarray]:
     """Execute an ideal circuit locally on the Qiskit Aer statevector simulator.
 
     Returns ``(counts, final_state)`` where ``counts`` keys are big-endian
-    bitstrings ``q0 q1 ... q_{n-1}`` and ``final_state`` is the pre-measurement
-    statevector in canonical big-endian order.
+    bitstrings ``q0 q1 ... q_{n-1}`` (or selected ``measurements``) and ``final_state``
+    is the pre-measurement statevector in canonical big-endian order.
     """
     if isinstance(n_qubits, bool) or not isinstance(n_qubits, int) or n_qubits < 1:
         raise ValueError("n_qubits must be an integer >= 1")
     if isinstance(shots, bool) or not isinstance(shots, int) or shots < 1:
         raise ValueError("shots must be an integer >= 1")
+    meas_qubits = _resolve_measurements(measurements, n_qubits)
     check_memory(n_qubits, method="statevector")
 
-    qc = _build_qiskit_circuit(gate_ops, n_qubits)
+    qc = _build_qiskit_circuit(gate_ops, n_qubits, len(meas_qubits))
     qc.save_statevector()
-    qc.measure(range(n_qubits), range(n_qubits))
+    for c_idx, q_idx in enumerate(meas_qubits):
+        qc.measure(q_idx, c_idx)
 
     backend = AerSimulator(method="statevector")
     run_kwargs: dict = {"shots": shots}
@@ -149,6 +170,7 @@ def execute_noisy_circuit(
     noise_model: NoiseModel,
     shots: int = 1024,
     seed: int | None = None,
+    measurements: Optional[Sequence[int]] = None,
 ) -> NoisyExecutionResult:
     """Execute a noisy circuit on the Qiskit Aer density-matrix simulator.
 
@@ -161,15 +183,17 @@ def execute_noisy_circuit(
         raise ValueError("n_qubits must be an integer >= 1")
     if isinstance(shots, bool) or not isinstance(shots, int) or shots < 1:
         raise ValueError("shots must be an integer >= 1")
+    meas_qubits = _resolve_measurements(measurements, n_qubits)
     check_memory(n_qubits, method="density")
 
-    qc = _build_qiskit_circuit(gate_ops, n_qubits)
+    qc = _build_qiskit_circuit(gate_ops, n_qubits, len(meas_qubits))
     backend = AerSimulator(method="density_matrix", noise_model=noise_model)
     tqc = transpile(qc, backend=backend, optimization_level=0)
     transpiled_counts = {str(k): int(v) for k, v in tqc.count_ops().items()}
 
     tqc.save_density_matrix()
-    tqc.measure(range(n_qubits), range(n_qubits))
+    for c_idx, q_idx in enumerate(meas_qubits):
+        tqc.measure(q_idx, c_idx)
 
     run_kwargs: dict = {"shots": shots}
     if seed is not None:

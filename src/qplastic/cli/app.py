@@ -13,25 +13,37 @@ from ..backends.aer_backend import execute_circuit
 from ..backends.reference_backend import execute_reference
 from ..core.resource_limits import _available_ram_bytes, estimate_memory
 from ..experiments.definitions import bell_state_circuit
-from ..experiments.runner import list_experiments, run_experiment, show_experiment
-from ..processor import ProcessorConfig, apply_topology
+from ..experiments.runner import (
+    list_experiments,
+    replay_experiment,
+    run_circuit_spec,
+    run_experiment,
+    show_experiment,
+)
+from ..processor import ProcessorConfig, resolve_topology
+from ..quantum.circuit_io import load_circuit_spec
 from ..quantum.states import state_equal
 
 app = typer.Typer(
     name="qplastic",
-    help="Q-Plastic VQP 0.2 — Configurable Virtual Quantum Processor CLI",
+    help="Q-Plastic VQP 0.2.1 — Configurable Virtual Quantum Processor CLI",
     no_args_is_help=True,
 )
 experiment_app = typer.Typer(
-    help="Run, list, and inspect quantum simulation experiments.",
+    help="Run, list, inspect, and replay quantum simulation experiments.",
     no_args_is_help=True,
 )
 processor_app = typer.Typer(
     help="Validate and inspect virtual quantum processor configurations.",
     no_args_is_help=True,
 )
+circuit_app = typer.Typer(
+    help="Validate and execute user-defined JSON quantum circuits.",
+    no_args_is_help=True,
+)
 app.add_typer(experiment_app, name="experiment")
 app.add_typer(processor_app, name="processor")
+app.add_typer(circuit_app, name="circuit")
 
 
 @app.command()
@@ -80,22 +92,88 @@ def processor_validate(
     """Load and validate a virtual processor YAML configuration."""
     try:
         cfg = ProcessorConfig.load(path)
-        apply_topology(cfg)
+        couplings = resolve_topology(cfg)
     except Exception as exc:
         typer.secho(f"Validation failed: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
 
     typer.echo(f"Processor valid: {cfg.name} ({cfg.model_type})")
     typer.echo(f"  Qubits:      {cfg.qubits} ({cfg.qubit_ids})")
-    typer.echo(
-        f"  Topology:    {cfg.topology.type} ({len(cfg.topology.couplings or [])} couplings)"
-    )
+    typer.echo(f"  Topology:    {cfg.topology.type} ({len(couplings)} couplings)")
     typer.echo(f"  1Q gates:    {cfg.gate_set.single_qubit}")
     typer.echo(f"  2Q gates:    {cfg.gate_set.two_qubit}")
     typer.echo(
         f"  Backend:     {cfg.simulation.default_backend} (precision={cfg.simulation.precision})"
     )
     typer.echo(f"  Config hash: {cfg.hash()}")
+
+
+@circuit_app.command("validate")
+def circuit_validate(
+    path: str = typer.Argument(..., help="Path to JSON circuit specification file"),
+    processor: Optional[str] = typer.Option(
+        None, "--processor", help="Optional processor YAML configuration to validate against"
+    ),
+) -> None:
+    """Load and validate a versioned JSON circuit specification."""
+    try:
+        spec = load_circuit_spec(path)
+        if processor is not None:
+            from ..processor import ProcessorService
+            from ..quantum.circuit_io import circuit_spec_to_gate_ops
+
+            svc = ProcessorService.from_yaml(processor)
+            ops = circuit_spec_to_gate_ops(spec)
+            svc.validate(ops, n_qubits=spec.n_qubits)
+    except Exception as exc:
+        typer.secho(f"Validation failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(f"Circuit valid: {spec.name} (schema_version={spec.schema_version})")
+    typer.echo(f"  Qubits:      {spec.n_qubits}")
+    typer.echo(f"  Operations:  {len(spec.operations)}")
+    if processor is not None:
+        typer.echo(f"  Processor:   validated against {processor}")
+
+
+@circuit_app.command("run")
+def circuit_run(
+    path: str = typer.Argument(..., help="Path to JSON circuit specification file"),
+    backend: str = typer.Option("aer", "--backend", "-b", help="Backend: aer or reference"),
+    shots: int = typer.Option(4096, "--shots", "-s", min=1, help="Number of measurement shots"),
+    seed: Optional[int] = typer.Option(None, "--seed", help="Random seed for reproducibility"),
+    processor: Optional[str] = typer.Option(
+        None, "--processor", help="Path to processor YAML configuration"
+    ),
+    noise_profile: Optional[str] = typer.Option(
+        None, "--noise-profile", help="Path to noise profile YAML configuration"
+    ),
+) -> None:
+    """Execute a user-defined JSON circuit and save its experiment record."""
+    try:
+        spec = load_circuit_spec(path)
+        record = run_circuit_spec(
+            spec,
+            backend=backend,
+            shots=shots,
+            seed=seed,
+            processor=processor,
+            noise_profile=noise_profile,
+        )
+    except (FileNotFoundError, ValueError, MemoryError, RuntimeError) as exc:
+        typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    meta = record["metadata"]
+    res = record["result"]
+    typer.echo(f"Experiment ID: {meta['experiment_id']}")
+    typer.echo(f"Circuit:       {meta['experiment']} (qubits={meta['n_qubits']})")
+    typer.echo(f"Backend:       {meta['backend']} ({meta['simulator_method']})")
+    typer.echo(f"Noise:         {'enabled' if meta.get('noise_enabled') else 'disabled'}")
+    if res.get("counts") is not None:
+        typer.echo(f"Counts:        {res['counts']}")
+        typer.echo(f"Measured P:    {res['measured_probabilities']}")
+    typer.echo(f"Saved to:      {record['artifact_path']}")
 
 
 @experiment_app.command("run")
@@ -189,6 +267,19 @@ def experiment_show(
         typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
     typer.echo(json.dumps(record, indent=2, sort_keys=True))
+
+
+@experiment_app.command("replay")
+def experiment_replay(
+    experiment_id: str = typer.Argument(..., help="Experiment UUID (or unique prefix)"),
+) -> None:
+    """Reconstruct and replay a stored experiment, verifying hashes and outputs."""
+    try:
+        report = replay_experiment(experiment_id)
+    except (FileNotFoundError, ValueError) as exc:
+        typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(report, indent=2, sort_keys=True))
 
 
 def main() -> None:

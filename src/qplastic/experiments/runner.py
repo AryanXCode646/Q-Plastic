@@ -23,16 +23,19 @@ from typing import Any, Dict, List, Literal
 import numpy as np
 
 from ..backends.aer_backend import execute_circuit, execute_noisy_circuit
-from ..backends.reference_backend import execute_reference
+from ..backends.reference_backend import MAX_REFERENCE_QUBITS, execute_reference
 from ..core.config import QPlasticConfig
 from ..core.resource_limits import check_memory, get_process_rss_bytes
 from ..noise import (
+    NoiseBuildDetails,
     NoiseConfig,
-    build_aer_noise_model,
+    build_aer_noise_details,
     density_matrix_summary,
     validate_noise_config,
 )
-from ..processor import ProcessorConfig, ProcessorService
+from ..processor import ProcessorConfig, ProcessorService, resolve_topology
+from ..quantum.circuit_io import CircuitSpec, circuit_spec_to_gate_ops
+from ..quantum.circuits import GateOp, build_circuit
 from ..quantum.gates import Z
 from ..quantum.states import (
     concurrence_two_qubit,
@@ -99,7 +102,7 @@ def _compute_observable_stats_from_counts(
 ) -> Dict[str, float]:
     """Compute Z-basis expectation values and ZZ correlation from bitstring counts."""
     total = sum(counts.values())
-    if total == 0:
+    if total == 0 or not all(len(b) == n_qubits for b in counts):
         return {}
     if n_qubits == 1:
         ez0 = sum((1.0 if b[0] == "0" else -1.0) * c for b, c in counts.items()) / total
@@ -176,35 +179,57 @@ def _atomic_write_json(path: pathlib.Path, payload: Dict[str, Any]) -> None:
         raise
 
 
-def run_experiment(
-    name: str,
+def _deserialize_statevector(items: List[Dict[str, float]]) -> np.ndarray:
+    return np.array([complex(d["real"], d["imag"]) for d in items], dtype=np.complex128)
+
+
+def _deserialize_density_matrix(rows: List[List[Dict[str, float]]]) -> np.ndarray:
+    return np.array(
+        [[complex(d["real"], d["imag"]) for d in row] for row in rows],
+        dtype=np.complex128,
+    )
+
+
+def _execute_and_record(
     *,
+    display_name: str,
+    n_qubits: int,
+    gate_ops: List[GateOp],
     backend: str = "aer",
     shots: int = 1024,
     seed: int | None = None,
     results_dir: pathlib.Path | None = None,
-    processor: str | pathlib.Path | None = None,
-    noise_profile: str | pathlib.Path | None = None,
+    processor: str | pathlib.Path | ProcessorConfig | None = None,
+    noise_profile: str | pathlib.Path | NoiseConfig | None = None,
+    theo_probs: Dict[str, float] | None = None,
+    theo_state: np.ndarray | None = None,
+    measurements: List[int] | None = None,
 ) -> Dict[str, Any]:
-    """Execute an experiment, persist results atomically, and return the record."""
+    """Shared execution and atomic JSON persistence pipeline."""
     start = time.perf_counter()
-    canon_name, n_qubits, gate_ops = _load_circuit(name)
-    display_name = canon_name.replace("_", "-")
 
     # Optional processor configuration
     proc_service: ProcessorService | None = None
     proc_cfg: ProcessorConfig | None = None
     if processor is not None:
-        proc_service = ProcessorService.from_yaml(processor)
-        proc_cfg = proc_service.config
+        proc_cfg = (
+            processor if isinstance(processor, ProcessorConfig) else ProcessorConfig.load(processor)
+        )
+        proc_service = ProcessorService(proc_cfg)
 
     # Optional noise profile
     noise_cfg: NoiseConfig | None = None
+    noise_details: NoiseBuildDetails | None = None
     aer_noise_model = None
     if noise_profile is not None:
-        noise_cfg = NoiseConfig.load(noise_profile)
+        noise_cfg = (
+            noise_profile
+            if isinstance(noise_profile, NoiseConfig)
+            else NoiseConfig.load(noise_profile)
+        )
         validate_noise_config(noise_cfg)
-        aer_noise_model = build_aer_noise_model(noise_cfg)
+        noise_details = build_aer_noise_details(noise_cfg)
+        aer_noise_model = noise_details.noise_model
 
     backend_norm = backend.strip().lower()
     if backend_norm not in ("aer", "reference"):
@@ -212,10 +237,11 @@ def run_experiment(
     if aer_noise_model is not None and backend_norm != "aer":
         raise ValueError("Noisy simulation requires the 'aer' backend.")
 
-    theo_probs = definitions.theoretical_probabilities(canon_name)
-    theo_state = definitions.theoretical_statevector(canon_name)
-    ref_state = execute_reference(gate_ops, n_qubits)
-    ref_probs = probability_dict(ref_state, n_qubits)
+    ref_state: np.ndarray | None = None
+    ref_probs: Dict[str, float] | None = None
+    if n_qubits <= MAX_REFERENCE_QUBITS:
+        ref_state = execute_reference(gate_ops, n_qubits)
+        ref_probs = probability_dict(ref_state, n_qubits)
 
     if proc_service is not None:
         exec_res = proc_service.execute(
@@ -225,6 +251,7 @@ def run_experiment(
             shots=shots,
             seed=seed,
             noise_model=aer_noise_model,
+            measurements=measurements,
         )
         sim_method = exec_res.simulator_method
         counts = exec_res.counts
@@ -245,6 +272,7 @@ def run_experiment(
                     noise_model=aer_noise_model,
                     shots=shots,
                     seed=seed,
+                    measurements=measurements,
                 )
                 sim_method = noisy_res.simulator_method
                 counts = noisy_res.counts
@@ -254,11 +282,17 @@ def run_experiment(
                 density_validation = noisy_res.density_validation
             else:
                 sim_method = "statevector"
-                counts, aer_state = execute_circuit(gate_ops, n_qubits, shots=shots, seed=seed)
+                counts, aer_state = execute_circuit(
+                    gate_ops, n_qubits, shots=shots, seed=seed, measurements=measurements
+                )
                 noisy_dm = None
                 transpiled_gate_counts = None
                 density_validation = None
         else:
+            if ref_state is None:
+                raise ValueError(
+                    f"Reference NumPy backend is limited to <= {MAX_REFERENCE_QUBITS} qubits"
+                )
             sim_method = "numpy_local_reference"
             counts = None
             aer_state = None
@@ -271,12 +305,15 @@ def run_experiment(
 
     if backend_norm == "aer" and counts is not None:
         total = sum(counts.values())
-        measured_probs = {
-            bitstr: counts.get(bitstr, 0) / total for bitstr in sorted(theo_probs.keys())
-        }
-        for k, v in counts.items():
-            if k not in measured_probs:
-                measured_probs[k] = v / total
+        if theo_probs is not None:
+            measured_probs = {
+                bitstr: counts.get(bitstr, 0) / total for bitstr in sorted(theo_probs.keys())
+            }
+            for k, v in counts.items():
+                if k not in measured_probs:
+                    measured_probs[k] = v / total
+        else:
+            measured_probs = {bitstr: c / total for bitstr, c in sorted(counts.items())}
         sampled_observables = _compute_observable_stats_from_counts(counts, n_qubits)
 
         if noisy_dm is not None:
@@ -286,7 +323,9 @@ def run_experiment(
                 "measured_probabilities": measured_probs,
                 "theoretical_probabilities": theo_probs,
                 "reference_probabilities": ref_probs,
-                "reference_statevector": _serialize_statevector(ref_state),
+                "reference_statevector": (
+                    _serialize_statevector(ref_state) if ref_state is not None else None
+                ),
                 "noisy_density_matrix": _serialize_density_matrix(noisy_dm),
                 "density_summary": dm_summary,
                 "density_validation": density_validation,
@@ -309,13 +348,20 @@ def run_experiment(
                 "theoretical_probabilities": theo_probs,
                 "reference_probabilities": ref_probs,
                 "aer_statevector": _serialize_statevector(aer_state),
-                "reference_statevector": _serialize_statevector(ref_state),
-                "matches_reference_state": state_equal(aer_state, ref_state),
-                "matches_theoretical_state": state_equal(aer_state, theo_state),
+                "reference_statevector": (
+                    _serialize_statevector(ref_state) if ref_state is not None else None
+                ),
+                "matches_reference_state": (
+                    state_equal(aer_state, ref_state) if ref_state is not None else None
+                ),
+                "matches_theoretical_state": (
+                    state_equal(aer_state, theo_state) if theo_state is not None else None
+                ),
                 "sampled_observables": sampled_observables,
                 **state_analysis,
             }
     else:
+        assert ref_state is not None
         state_analysis = _compute_state_analysis(ref_state, n_qubits)
         result = {
             "counts": None,
@@ -323,12 +369,18 @@ def run_experiment(
             "theoretical_probabilities": theo_probs,
             "reference_probabilities": ref_probs,
             "reference_statevector": _serialize_statevector(ref_state),
-            "matches_theoretical_state": state_equal(ref_state, theo_state),
+            "matches_theoretical_state": (
+                state_equal(ref_state, theo_state) if theo_state is not None else None
+            ),
             **state_analysis,
         }
 
     duration = time.perf_counter() - start
     versions = _dependency_versions()
+    rss = get_process_rss_bytes()
+    couplings_meta = (
+        [c.model_dump() for c in resolve_topology(proc_cfg)] if proc_cfg is not None else None
+    )
     metadata: Dict[str, Any] = {
         "experiment_id": experiment_id,
         "experiment": display_name,
@@ -337,27 +389,27 @@ def run_experiment(
         "processor_name": proc_cfg.name if proc_cfg is not None else None,
         "processor_config": proc_cfg.to_dict() if proc_cfg is not None else None,
         "processor_config_hash": proc_cfg.hash() if proc_cfg is not None else None,
-        "connectivity": (
-            [c.model_dump() for c in (proc_cfg.topology.couplings or [])]
-            if proc_cfg is not None
-            else None
-        ),
+        "connectivity": couplings_meta,
+        "actual_precision": "complex128",
         "circuit_specification": [
             {"gate": op.name, "targets": list(op.targets), "params": list(op.params)}
             for op in gate_ops
         ],
+        "measurements": list(measurements) if measurements is not None else list(range(n_qubits)),
         "backend": backend_norm,
         "simulator_method": sim_method,
         "n_qubits": n_qubits,
         "shots": shots if backend_norm == "aer" else None,
         "seed": seed,
-        "noise_enabled": bool(aer_noise_model is not None),
+        "noise_enabled": bool(noise_details is not None and noise_details.effective_noise_applied),
         "noise_config": noise_cfg.to_dict() if noise_cfg is not None else None,
         "noise_config_hash": noise_cfg.hash() if noise_cfg is not None else None,
         "noise_provenance": noise_cfg.provenance if noise_cfg is not None else None,
+        "noise_details": noise_details.to_metadata() if noise_details is not None else None,
         "timestamp": timestamp,
         "duration_seconds": duration,
-        "process_rss_bytes": get_process_rss_bytes(),
+        "process_rss_bytes": rss,
+        "memory_measurement_status": "available" if rss is not None else "unavailable",
         "dependency_versions": versions,
         "status": "completed",
     }
@@ -372,6 +424,177 @@ def run_experiment(
     }
     _atomic_write_json(out_path, payload)
     return payload
+
+
+def run_experiment(
+    name: str,
+    *,
+    backend: str = "aer",
+    shots: int = 1024,
+    seed: int | None = None,
+    results_dir: pathlib.Path | None = None,
+    processor: str | pathlib.Path | None = None,
+    noise_profile: str | pathlib.Path | None = None,
+) -> Dict[str, Any]:
+    """Execute a predefined experiment, persist results atomically, and return the record."""
+    canon_name, n_qubits, gate_ops = _load_circuit(name)
+    display_name = canon_name.replace("_", "-")
+    theo_probs = definitions.theoretical_probabilities(canon_name)
+    theo_state = definitions.theoretical_statevector(canon_name)
+    return _execute_and_record(
+        display_name=display_name,
+        n_qubits=n_qubits,
+        gate_ops=gate_ops,
+        backend=backend,
+        shots=shots,
+        seed=seed,
+        results_dir=results_dir,
+        processor=processor,
+        noise_profile=noise_profile,
+        theo_probs=theo_probs,
+        theo_state=theo_state,
+    )
+
+
+def run_circuit_spec(
+    spec: CircuitSpec,
+    *,
+    backend: str = "aer",
+    shots: int = 1024,
+    seed: int | None = None,
+    results_dir: pathlib.Path | None = None,
+    processor: str | pathlib.Path | None = None,
+    noise_profile: str | pathlib.Path | None = None,
+) -> Dict[str, Any]:
+    """Execute a user-defined :class:`CircuitSpec` and atomically persist the record."""
+    gate_ops = circuit_spec_to_gate_ops(spec)
+    safe_name = "".join(ch if (ch.isalnum() or ch in "-_") else "-" for ch in spec.name) or "custom"
+    return _execute_and_record(
+        display_name=safe_name,
+        n_qubits=spec.n_qubits,
+        gate_ops=gate_ops,
+        backend=backend,
+        shots=shots,
+        seed=seed,
+        results_dir=results_dir,
+        processor=processor,
+        noise_profile=noise_profile,
+        measurements=spec.measurements,
+    )
+
+
+def replay_experiment(
+    exp_id: str,
+    *,
+    results_dir: pathlib.Path | None = None,
+) -> Dict[str, Any]:
+    """Reconstruct and replay a stored experiment record, verifying hashes and outputs."""
+    record = show_experiment(exp_id, results_dir=results_dir)
+    meta = record.get("metadata", {})
+    orig_res = record.get("result", {})
+
+    if "circuit_specification" not in meta or "n_qubits" not in meta:
+        raise ValueError(
+            f"Experiment {exp_id!r} lacks circuit_specification/n_qubits "
+            "(legacy record cannot be replayed)"
+        )
+
+    n_qubits = int(meta["n_qubits"])
+    gate_seq = [
+        (item["gate"], tuple(item["targets"]), tuple(item.get("params", [])))
+        for item in meta["circuit_specification"]
+    ]
+    gate_ops = build_circuit(gate_seq, n_qubits)
+
+    proc_cfg: ProcessorConfig | None = None
+    proc_hash_match: bool | None = None
+    if meta.get("processor_config") is not None:
+        proc_cfg = ProcessorConfig.model_validate(meta["processor_config"])
+        proc_hash_match = proc_cfg.hash() == meta.get("processor_config_hash")
+        if not proc_hash_match:
+            raise ValueError(
+                "Restored ProcessorConfig hash does not match stored processor_config_hash"
+            )
+
+    noise_cfg: NoiseConfig | None = None
+    noise_hash_match: bool | None = None
+    aer_noise_model = None
+    if meta.get("noise_config") is not None:
+        noise_cfg = NoiseConfig.model_validate(meta["noise_config"])
+        noise_hash_match = noise_cfg.hash() == meta.get("noise_config_hash")
+        if not noise_hash_match:
+            raise ValueError("Restored NoiseConfig hash does not match stored noise_config_hash")
+        aer_noise_model = build_aer_noise_details(noise_cfg).noise_model
+
+    backend_norm = str(meta.get("backend", "aer")).strip().lower()
+    shots = int(meta["shots"]) if meta.get("shots") is not None else 1024
+    seed = meta.get("seed")
+    measurements = meta.get("measurements")
+    deterministic = backend_norm == "reference" or seed is not None
+
+    state_match: bool | None = None
+    density_match: bool | None = None
+    counts_match: bool | None = None
+
+    if proc_cfg is not None:
+        proc_service = ProcessorService(proc_cfg)
+        exec_res = proc_service.execute(
+            gate_ops,
+            n_qubits=n_qubits,
+            backend=backend_norm,
+            shots=shots,
+            seed=seed,
+            noise_model=aer_noise_model,
+            measurements=measurements,
+        )
+        new_counts = exec_res.counts
+        new_sv = exec_res.statevector
+        new_dm = exec_res.density_matrix
+    elif backend_norm == "reference":
+        new_counts = None
+        new_sv = execute_reference(gate_ops, n_qubits)
+        new_dm = None
+    elif aer_noise_model is not None:
+        noisy_res = execute_noisy_circuit(
+            gate_ops,
+            n_qubits,
+            noise_model=aer_noise_model,
+            shots=shots,
+            seed=seed,
+            measurements=measurements,
+        )
+        new_counts = noisy_res.counts
+        new_sv = None
+        new_dm = noisy_res.density_matrix
+    else:
+        new_counts, new_sv = execute_circuit(
+            gate_ops, n_qubits, shots=shots, seed=seed, measurements=measurements
+        )
+        new_dm = None
+
+    if new_sv is not None:
+        orig_sv_key = "aer_statevector" if backend_norm == "aer" else "reference_statevector"
+        if orig_res.get(orig_sv_key) is not None:
+            state_match = state_equal(new_sv, _deserialize_statevector(orig_res[orig_sv_key]))
+    if new_dm is not None and orig_res.get("noisy_density_matrix") is not None:
+        density_match = bool(
+            np.allclose(
+                new_dm, _deserialize_density_matrix(orig_res["noisy_density_matrix"]), atol=1e-9
+            )
+        )
+    if new_counts is not None and orig_res.get("counts") is not None and deterministic:
+        counts_match = new_counts == orig_res["counts"]
+
+    return {
+        "experiment_id": meta.get("experiment_id"),
+        "backend": backend_norm,
+        "deterministic": deterministic,
+        "processor_hash_match": proc_hash_match,
+        "noise_hash_match": noise_hash_match,
+        "state_match": state_match,
+        "density_match": density_match,
+        "counts_match": counts_match,
+    }
 
 
 def list_experiments(results_dir: pathlib.Path | None = None) -> List[Dict[str, Any]]:
@@ -421,4 +644,10 @@ def show_experiment(exp_id: str, results_dir: pathlib.Path | None = None) -> Dic
     raise FileNotFoundError(f"Experiment ID {exp_id!r} not found")
 
 
-__all__ = ["run_experiment", "list_experiments", "show_experiment"]
+__all__ = [
+    "run_experiment",
+    "run_circuit_spec",
+    "replay_experiment",
+    "list_experiments",
+    "show_experiment",
+]

@@ -13,7 +13,22 @@ import pathlib
 from typing import Dict, List, Literal, Optional, Set, Tuple
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
+
+SUPPORTED_MODEL_TYPES: Tuple[str, ...] = (
+    "ideal_logical",
+    "constrained_logical",
+    "noisy_logical",
+)
+ProcessorModelType = Literal["ideal_logical", "constrained_logical", "noisy_logical"]
 
 VALID_SINGLE_QUBIT_GATES: Set[str] = {"I", "X", "Y", "Z", "H", "S", "T", "RX", "RY", "RZ"}
 VALID_TWO_QUBIT_GATES: Set[str] = {"CNOT", "CZ", "SWAP"}
@@ -56,8 +71,8 @@ class Coupling(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    qubits: List[int] = Field(..., min_length=2, max_length=2)
-    directed: bool = False
+    qubits: List[StrictInt] = Field(..., min_length=2, max_length=2)
+    directed: StrictBool = False
     gates: List[str] = Field(default_factory=list)
 
     @field_validator("qubits")
@@ -72,7 +87,10 @@ class Coupling(BaseModel):
     @field_validator("gates")
     @classmethod
     def valid_two_qubit_gates(cls, v: List[str]) -> List[str]:
-        return [_canon_two(g) for g in v]
+        canon = [_canon_two(g) for g in v]
+        if len(set(canon)) != len(canon):
+            raise ValueError(f"Duplicate two-qubit gates in coupling: {v}")
+        return canon
 
 
 class Topology(BaseModel):
@@ -103,12 +121,18 @@ class GateSet(BaseModel):
     @field_validator("single_qubit")
     @classmethod
     def validate_single_gates(cls, v: List[str]) -> List[str]:
-        return [_canon_single(g) for g in v]
+        canon = [_canon_single(g) for g in v]
+        if len(set(canon)) != len(canon):
+            raise ValueError(f"Duplicate single-qubit gates in gate_set: {v}")
+        return canon
 
     @field_validator("two_qubit")
     @classmethod
     def validate_two_gates(cls, v: List[str]) -> List[str]:
-        return [_canon_two(g) for g in v]
+        canon = [_canon_two(g) for g in v]
+        if len(set(canon)) != len(canon):
+            raise ValueError(f"Duplicate two-qubit gates in gate_set: {v}")
+        return canon
 
 
 class SimulationConfig(BaseModel):
@@ -117,9 +141,9 @@ class SimulationConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     default_backend: Literal["aer", "reference"] = "aer"
-    max_shots: Optional[int] = None
-    max_qubits: Optional[int] = None
-    precision: Literal["complex64", "complex128"] = "complex128"
+    max_shots: Optional[StrictInt] = None
+    max_qubits: Optional[StrictInt] = None
+    precision: Literal["complex128"] = "complex128"
 
     @field_validator("max_shots", "max_qubits")
     @classmethod
@@ -134,7 +158,7 @@ class ProcessorNoiseFlag(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    enabled: bool = False
+    enabled: StrictBool = False
 
 
 class ProcessorBody(BaseModel):
@@ -143,8 +167,8 @@ class ProcessorBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(..., min_length=1)
-    model_type: str = Field(..., min_length=1)
-    qubits: int = Field(..., ge=1)
+    model_type: ProcessorModelType
+    qubits: StrictInt = Field(..., ge=1)
     qubit_ids: Optional[List[str]] = None
     topology: Topology
     gate_set: GateSet
@@ -209,6 +233,13 @@ class ProcessorConfig(BaseModel):
 
     schema_version: Literal[1]
     processor: ProcessorBody
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def reject_bool_schema_version(cls, v: object) -> object:
+        if isinstance(v, bool):
+            raise ValueError("schema_version must be integer 1, not bool")
+        return v
 
     @property
     def name(self) -> str:

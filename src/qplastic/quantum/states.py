@@ -12,7 +12,8 @@ import math
 
 import numpy as np
 
-from ..core.resource_limits import check_memory
+from ..core.resource_limits import check_array_allocation, check_memory
+from ..noise.validation import validate_density_matrix
 
 
 def _as_finite_complex_array(values: np.ndarray, *, name: str = "array") -> np.ndarray:
@@ -65,12 +66,17 @@ def tensor_product(*states: np.ndarray) -> np.ndarray:
 
     The leftmost argument corresponds to qubit ``0`` (most-significant) and the
     rightmost to qubit ``n-1`` (least-significant).
+    Enforces a memory preflight check before allocating the combined array.
     """
     if not states:
         raise ValueError("At least one state vector required")
-    result = _as_finite_complex_array(states[0], name="state")
-    for s in states[1:]:
-        arr = _as_finite_complex_array(s, name="state")
+    arrays = [_as_finite_complex_array(s, name="state") for s in states]
+    total_elements = 1
+    for arr in arrays:
+        total_elements *= int(arr.size)
+    check_array_allocation(total_elements * 16, label="tensor_product")
+    result = arrays[0]
+    for arr in arrays[1:]:
         result = np.kron(result, arr)
     return result
 
@@ -187,12 +193,11 @@ def reduced_density_matrix_two_qubit(state: np.ndarray, keep_qubit: int = 0) -> 
     return mat.T @ mat.conj()
 
 
-def purity(rho: np.ndarray) -> float:
-    """Return ``Tr(rho^2)`` for a density matrix."""
-    r = _as_finite_complex_array(rho, name="density_matrix")
-    if r.ndim != 2 or r.shape[0] != r.shape[1]:
-        raise ValueError(f"Density matrix must be square 2D, got shape {r.shape}")
-    return float(np.real(np.trace(r @ r)))
+def purity(rho: np.ndarray, *, tol: float = 1e-8) -> float:
+    """Return ``Tr(rho^2)`` for a validated physical density matrix."""
+    mat = np.asarray(rho, dtype=np.complex128)
+    val_info = validate_density_matrix(mat, tol=tol)
+    return float(val_info["purity"])
 
 
 def concurrence_two_qubit(state: np.ndarray) -> float:
