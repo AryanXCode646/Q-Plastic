@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qplastic"
-version = "0.2.0"
+version = "0.2.1"
 description = "Q-Plastic: Configurable Virtual Quantum Processor Platform"
 readme = "README.md"
 authors = [{name = "Aryan XCode"}]
@@ -33,6 +33,7 @@ dev = [
     "pytest>=7.0",
     "ruff>=0.1",
     "mypy>=1.0",
+    "build>=1.0",
 ]
 
 [project.scripts]

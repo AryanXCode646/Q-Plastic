@@ -18,11 +18,17 @@ Noise profiles are configured via YAML (`schema_version: 1`) and validated by `N
 4. **Asymmetric Readout Error (`readout`):**
    - Assignment matrix $[[1 - P(1|0), P(1|0)], [P(0|1), 1 - P(0|1)]]$ applied at measurement via `ReadoutError`.
 5. **Thermal Relaxation (`thermal_relaxation`):**
-   - Requires explicit `t1 > 0`, `t2 > 0`, gate durations, and `time_unit` (`ns`, `us`, `ms`, `s`), enforcing $T_2 \le 2 T_1$.
+   - Requires explicit `t1 > 0`, `t2 > 0`, gate durations (`single_qubit_gate_time >= 0`, `two_qubit_gate_time >= 0`), and `time_unit` (`ns`, `us`, `ms`, `s`), enforcing $T_2 \le 2 T_1$.
+   - One-qubit (`thermal_relaxation_1q`) and two-qubit (`thermal_relaxation_2q`) channels are evaluated and registered independently: a zero-duration group (`0.0`) is **not** registered as an identity channel in Aer and is recorded in `skipped_channels` with reason `zero_gate_time`.
 
-## Composition & Placement
+## Composition, Zero-Parameter Channels & Circuit-Specific Provenance
 
-Channels are composed per gate in `composition_order` (default: `depolarizing`, `amplitude_damping`, `phase_damping`, `thermal_relaxation`). `execute_noisy_circuit` transpiles with `optimization_level=0` so intended gates receive their configured errors without silent gate elimination.
+- Single-channel `model` values (`depolarizing`, `amplitude_damping`, `phase_damping`, `readout`, `thermal_relaxation`) strictly forbid unrelated channel fields.
+- Quantum gate channels are composed per gate in `composition_order`. When omitted, `composition_order` is canonically derived from the active quantum channels; when supplied, it must contain each active quantum channel exactly once with no duplicates or missing/inactive entries.
+- `target_gates` fields validate instruction names, 1Q/2Q arity, and uniqueness; an explicitly empty `target_gates: []` is rejected rather than silently defaulted.
+- Zero-probability channels (`probability: 0.0`, `gamma: 0.0`, `lam: 0.0`, or `p1_given_0 == p0_given_1 == 0.0`) and zero-duration thermal channels are never registered as effective channels in Aer; they are tracked in `skipped_channels` (`zero_probability` / `zero_gate_time`).
+- `execute_noisy_circuit` transpiles with `optimization_level=0` so intended gates receive their configured errors without silent gate elimination.
+- `evaluate_circuit_noise_provenance` inspects the actual transpiled circuit instructions (`tqc.count_ops()`), selected measurement qubits, and Aer `noise_model.noise_instructions` after execution. Experiment `metadata["noise_enabled"]` and `noise_provenance_details["noise_applied_to_circuit"]` are `true` **only** when at least one nonzero configured channel actually matched an instruction executed in the transpiled circuit (or `measure` on selected qubits for readout noise). Unmatched profiles report `noise_applied_to_circuit: false` and `noise_skipped_reason: "no_matching_circuit_instructions"`.
 
 ## Provenance Labels
 

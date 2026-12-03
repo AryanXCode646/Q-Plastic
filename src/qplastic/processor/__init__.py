@@ -7,7 +7,13 @@ circuits on configured virtual processors.
 
 from .config import ProcessorConfig
 from .service import ProcessorExecutionResult, ProcessorService
-from .topology import apply_topology, generate_fully_connected, generate_line, generate_ring
+from .topology import (
+    apply_topology,
+    generate_fully_connected,
+    generate_line,
+    generate_ring,
+    resolve_topology,
+)
 from .validation import validate_circuit, validate_execution_limits
 
 __all__ = [
@@ -17,6 +23,7 @@ __all__ = [
     "validate_circuit",
     "validate_execution_limits",
     "apply_topology",
+    "resolve_topology",
     "generate_line",
     "generate_ring",
     "generate_fully_connected",

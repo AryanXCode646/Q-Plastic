@@ -2,7 +2,7 @@ name: Q-Plastic CI
 
 on:
   push:
-    branches: [main, "feat/*"]
+    branches: [main, "feat/*", "fix/*"]
   pull_request:
     branches: [main]
 
@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.12", "3.13", "3.14"]
 
     steps:
       - uses: actions/checkout@v4
@@ -21,25 +21,43 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install package and dev dependencies
+      - name: Install uv and verify lockfile
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]" build
-          pip check
+          python -m pip install --upgrade pip uv
+          uv lock --check
+
+      - name: Sync locked environment and check conflicts
+        run: |
+          uv sync --frozen --extra dev
+          uv pip check
 
       - name: Lint and format check (ruff)
         run: |
-          ruff check .
-          ruff format --check .
+          uv run ruff check .
+          uv run ruff format --check .
 
       - name: Type check (mypy)
         run: |
-          mypy src
+          uv run mypy src tests
 
       - name: Run test suite (pytest)
         run: |
-          pytest -q
+          uv run pytest -q
 
-      - name: Build package
+      - name: Build package and run clean wheel smoke test
         run: |
-          python -m build
+          rm -rf dist
+          uv run python -m build
+          uv venv /tmp/qplastic-smoke
+          uv pip install --python /tmp/qplastic-smoke/bin/python dist/*.whl
+          uv pip check --python /tmp/qplastic-smoke/bin/python
+          /tmp/qplastic-smoke/bin/qplastic --help
+          /tmp/qplastic-smoke/bin/qplastic doctor
+          for cfg in configs/processors/*.yaml; do
+            /tmp/qplastic-smoke/bin/qplastic processor validate "$cfg"
+          done
+          /tmp/qplastic-smoke/bin/qplastic circuit validate configs/circuits/example.json
+          /tmp/qplastic-smoke/bin/qplastic circuit run configs/circuits/example.json --seed 42 --shots 256
+          EXP_ID=$(/tmp/qplastic-smoke/bin/qplastic experiment run bell-state --seed 42 --shots 256 | awk '/^Experiment ID:/ {print $3}')
+          /tmp/qplastic-smoke/bin/qplastic experiment replay "$EXP_ID"
+          rm -rf /tmp/qplastic-smoke

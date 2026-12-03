@@ -8,7 +8,6 @@ allocating ``2^n x 2^n`` dense matrices as qubit count grows.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
@@ -16,24 +15,15 @@ import numpy as np
 
 from ..core.resource_limits import check_memory
 from .gates import (
-    CNOT,
-    CZ,
-    SWAP,
-    H,
+    SINGLE_QUBIT_FIXED_GATES,
+    TWO_QUBIT_GATES,
     I,
-    S,
-    T,
-    X,
-    Y,
-    Z,
-    rotation_x,
-    rotation_y,
-    rotation_z,
+    canonical_gate_spec,
 )
 
-SINGLE_QUBIT_GATES = {"I", "X", "Y", "Z", "H", "S", "T"}
-PARAM_SINGLE_QUBIT_GATES = {"RX", "RY", "RZ"}
-TWO_QUBIT_GATES = {"CNOT", "CX", "CZ", "SWAP"}
+SINGLE_QUBIT_GATES = SINGLE_QUBIT_FIXED_GATES
+# Preserve backward-compatible module-level name with aliases included
+TWO_QUBIT_GATES_WITH_ALIASES = TWO_QUBIT_GATES | {"CX"}
 
 
 def _embed_single(gate: np.ndarray, qubit: int, n_qubits: int) -> np.ndarray:
@@ -66,14 +56,14 @@ def _embed_two(gate: np.ndarray, q1: int, q2: int, n_qubits: int) -> np.ndarray:
     return full
 
 
-@dataclass
+@dataclass(frozen=True)
 class GateOp:
-    """Compact representation of a gate operation.
+    """Immutable, validated compact representation of a gate operation.
 
     ``name`` – canonical gate identifier,
-    ``targets`` – tuple of target qubit indices,
-    ``local_matrix`` – ``2x2`` or ``4x4`` operator matrix in local qubit order,
-    ``params`` – optional numerical parameters (e.g., rotation angles),
+    ``targets`` – immutable tuple of distinct target qubit indices,
+    ``local_matrix`` – bytes-backed read-only ``2x2`` or ``4x4`` operator matrix,
+    ``params`` – immutable tuple of numerical parameters (e.g., rotation angles),
     ``n_qubits`` – optional circuit qubit count for on-demand full-matrix embedding.
     """
 
@@ -82,6 +72,61 @@ class GateOp:
     local_matrix: np.ndarray
     params: Tuple[float, ...] = ()
     n_qubits: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.params, (str, bytes)):
+            raise ValueError(f"Gate params must be a tuple/sequence of floats, got {self.params!r}")
+        canon_name, arity, expected_mat, norm_params = canonical_gate_spec(self.name, self.params)
+
+        if isinstance(self.targets, (str, bytes)) or not isinstance(self.targets, Sequence):
+            raise ValueError(f"Gate targets must be a sequence of integers, got {self.targets!r}")
+        norm_targets: list[int] = []
+        for q in self.targets:
+            if isinstance(q, bool) or not isinstance(q, int):
+                raise ValueError(f"Gate target must be an integer (not bool), got {q!r}")
+            if q < 0:
+                raise ValueError(f"Gate target index must be >= 0, got {q}")
+            norm_targets.append(q)
+        if len(norm_targets) != arity:
+            raise ValueError(
+                f"Gate '{canon_name}' requires {arity} target qubit(s), got {tuple(norm_targets)}"
+            )
+        if len(set(norm_targets)) != len(norm_targets):
+            raise ValueError(
+                f"Gate '{canon_name}' requires distinct target qubits, got {tuple(norm_targets)}"
+            )
+
+        if self.n_qubits is not None:
+            if (
+                isinstance(self.n_qubits, bool)
+                or not isinstance(self.n_qubits, int)
+                or self.n_qubits < 1
+            ):
+                raise ValueError(f"n_qubits must be a positive integer >= 1, got {self.n_qubits!r}")
+            for q in norm_targets:
+                if q >= self.n_qubits:
+                    raise ValueError(
+                        f"Qubit index {q} out of range for {self.n_qubits}-qubit circuit"
+                    )
+
+        mat = np.asarray(self.local_matrix, dtype=np.complex128)
+        expected_shape = (2**arity, 2**arity)
+        if mat.shape != expected_shape:
+            raise ValueError(
+                f"Gate '{canon_name}' requires local_matrix of shape {expected_shape}, "
+                f"got {mat.shape}"
+            )
+        if not np.all(np.isfinite(mat)):
+            raise ValueError(f"Gate '{canon_name}' local_matrix contains non-finite values")
+        if not np.allclose(mat, expected_mat, atol=1e-12, rtol=0.0):
+            raise ValueError(
+                f"Gate '{canon_name}' local_matrix does not match canonical gate definition"
+            )
+
+        object.__setattr__(self, "name", canon_name)
+        object.__setattr__(self, "targets", tuple(norm_targets))
+        object.__setattr__(self, "params", norm_params)
+        object.__setattr__(self, "local_matrix", expected_mat)
 
     @property
     def matrix(self) -> np.ndarray:
@@ -109,10 +154,10 @@ def _validate_qubit(q: int, n_qubits: int) -> None:
 
 
 def build_circuit(
-    gate_sequence: Sequence[Tuple[str, Tuple[int, ...], Tuple[float, ...]]],
+    gate_sequence: Sequence[Tuple[str, Sequence[int], Sequence[float]]],
     n_qubits: int,
 ) -> List[GateOp]:
-    """Create a list of compact :class:`GateOp` objects from a declarative description.
+    """Create a list of immutable :class:`GateOp` objects from a declarative description.
 
     ``gate_sequence`` elements are ``(gate_name, targets, params)`` where
     ``gate_name`` matches the identifiers defined in ``gates.py``.
@@ -122,50 +167,22 @@ def build_circuit(
 
     ops: List[GateOp] = []
     for raw_name, targets, params in gate_sequence:
-        name = raw_name.upper()
-        if name in SINGLE_QUBIT_GATES:
-            if len(targets) != 1:
-                raise ValueError(f"Gate '{name}' requires exactly 1 target qubit, got {targets}")
-            if len(params) != 0:
-                raise ValueError(f"Gate '{name}' takes no parameters, got {params}")
-            _validate_qubit(targets[0], n_qubits)
-            gate_map = {"I": I, "X": X, "Y": Y, "Z": Z, "H": H, "S": S, "T": T}
-            local_mat = np.array(gate_map[name], dtype=np.complex128, copy=True)
-        elif name in PARAM_SINGLE_QUBIT_GATES:
-            if len(targets) != 1:
-                raise ValueError(f"Gate '{name}' requires exactly 1 target qubit, got {targets}")
-            if len(params) != 1:
-                raise ValueError(f"Gate '{name}' requires exactly 1 parameter, got {params}")
-            _validate_qubit(targets[0], n_qubits)
-            if isinstance(params[0], bool):
-                raise ValueError(f"Gate '{name}' parameter cannot be boolean: {params[0]!r}")
-            theta = float(params[0])
-            if not math.isfinite(theta):
-                raise ValueError(f"Gate '{name}' parameter must be finite, got {params[0]!r}")
-            rot_map = {"RX": rotation_x, "RY": rotation_y, "RZ": rotation_z}
-            local_mat = np.array(rot_map[name](theta), dtype=np.complex128, copy=True)
-        elif name in TWO_QUBIT_GATES:
-            if len(targets) != 2:
-                raise ValueError(f"Gate '{name}' requires exactly 2 target qubits, got {targets}")
-            if len(params) != 0:
-                raise ValueError(f"Gate '{name}' takes no parameters, got {params}")
-            _validate_qubit(targets[0], n_qubits)
-            _validate_qubit(targets[1], n_qubits)
-            if targets[0] == targets[1]:
-                raise ValueError(f"Gate '{name}' requires distinct target qubits, got {targets}")
-            canonical_name = "CNOT" if name == "CX" else name
-            two_map = {"CNOT": CNOT, "CZ": CZ, "SWAP": SWAP}
-            local_mat = np.array(two_map[canonical_name], dtype=np.complex128, copy=True)
-            name = canonical_name
-        else:
-            raise ValueError(f"Unsupported gate '{raw_name}'")
-        local_mat.setflags(write=False)
+        canon_name, arity, local_mat, norm_params = canonical_gate_spec(raw_name, params)
+        if isinstance(targets, (str, bytes)) or not isinstance(targets, Sequence):
+            raise ValueError(f"Gate targets must be a sequence of integers, got {targets!r}")
+        if len(targets) != arity:
+            raise ValueError(f"Gate '{canon_name}' requires {arity} target qubit(s), got {targets}")
+        for q in targets:
+            _validate_qubit(q, n_qubits)
+        if len(set(targets)) != len(targets):
+            raise ValueError(f"Gate '{canon_name}' requires distinct target qubits, got {targets}")
+
         ops.append(
             GateOp(
-                name=name,
+                name=canon_name,
                 targets=tuple(targets),
                 local_matrix=local_mat,
-                params=tuple(float(p) for p in params),
+                params=norm_params,
                 n_qubits=n_qubits,
             )
         )

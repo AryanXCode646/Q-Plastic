@@ -1,7 +1,15 @@
 # -*- coding: utf-8 -*-
 """Quantum noise configuration, validation, analytical models, and Aer adapter."""
 
-from .aer_adapter import DEFAULT_1Q_GATES, DEFAULT_2Q_GATES, build_aer_noise_model
+from .aer_adapter import (
+    DEFAULT_1Q_GATES,
+    DEFAULT_2Q_GATES,
+    CircuitNoiseProvenance,
+    NoiseBuildDetails,
+    build_aer_noise_details,
+    build_aer_noise_model,
+    evaluate_circuit_noise_provenance,
+)
 from .config import (
     AmplitudeDampingSpec,
     DepolarizingChannelSpec,
@@ -31,7 +39,11 @@ __all__ = [
     "ThermalRelaxationSpec",
     "validate_noise_config",
     "validate_density_matrix",
+    "CircuitNoiseProvenance",
+    "NoiseBuildDetails",
+    "build_aer_noise_details",
     "build_aer_noise_model",
+    "evaluate_circuit_noise_provenance",
     "DEFAULT_1Q_GATES",
     "DEFAULT_2Q_GATES",
     "analytical_depolarizing_1q",

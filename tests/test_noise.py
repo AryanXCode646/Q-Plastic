@@ -5,6 +5,7 @@ import pathlib
 
 import numpy as np
 import pytest
+from pydantic import ValidationError
 
 from qplastic.backends.aer_backend import execute_circuit, execute_noisy_circuit
 from qplastic.experiments.definitions import bell_state_circuit, theoretical_statevector
@@ -48,7 +49,7 @@ noise:
 """,
         encoding="utf-8",
     )
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError, match="gamma"):
         NoiseConfig.load(bad_prob)
 
     # Unphysical thermal relaxation: T2 > 2*T1

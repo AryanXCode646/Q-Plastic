@@ -13,7 +13,22 @@ import pathlib
 from typing import Dict, List, Literal, Optional, Set, Tuple
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
+
+SUPPORTED_MODEL_TYPES: Tuple[str, ...] = (
+    "ideal_logical",
+    "constrained_logical",
+    "noisy_logical",
+)
+ProcessorModelType = Literal["ideal_logical", "constrained_logical", "noisy_logical"]
 
 VALID_SINGLE_QUBIT_GATES: Set[str] = {"I", "X", "Y", "Z", "H", "S", "T", "RX", "RY", "RZ"}
 VALID_TWO_QUBIT_GATES: Set[str] = {"CNOT", "CZ", "SWAP"}
@@ -49,39 +64,49 @@ def _canon_two(name: str) -> str:
 class Coupling(BaseModel):
     """A coupling (edge) between two qubits.
 
-    ``qubits`` is a two-element list ``[a, b]``.
+    ``qubits`` is a two-element tuple ``(a, b)``.
     ``directed`` indicates whether the edge is directed (``a -> b``) or undirected.
     ``gates`` lists two-qubit gate names permitted on this coupling.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
-    qubits: List[int] = Field(..., min_length=2, max_length=2)
-    directed: bool = False
-    gates: List[str] = Field(default_factory=list)
+    qubits: Tuple[StrictInt, StrictInt]
+    directed: StrictBool = False
+    gates: Tuple[str, ...] = ()
+
+    @field_validator("qubits", mode="before")
+    @classmethod
+    def check_qubits_length(cls, v: object) -> object:
+        if isinstance(v, (str, bytes)) or not isinstance(v, (list, tuple)) or len(v) != 2:
+            raise ValueError(f"Coupling qubits must be a 2-element sequence, got {v!r}")
+        return tuple(v)
 
     @field_validator("qubits")
     @classmethod
-    def distinct_non_negative_qubits(cls, v: List[int]) -> List[int]:
+    def distinct_non_negative_qubits(cls, v: Tuple[int, int]) -> Tuple[int, int]:
         if any(q < 0 for q in v):
-            raise ValueError(f"Coupling qubit indices must be >= 0, got {v}")
+            raise ValueError(f"Coupling qubit indices must be >= 0, got {list(v)}")
         if v[0] == v[1]:
-            raise ValueError(f"Coupling cannot connect a qubit to itself: {v}")
+            raise ValueError(f"Coupling cannot connect a qubit to itself: {list(v)}")
         return v
 
     @field_validator("gates")
     @classmethod
-    def valid_two_qubit_gates(cls, v: List[str]) -> List[str]:
-        return [_canon_two(g) for g in v]
+    def valid_two_qubit_gates(cls, v: Tuple[str, ...]) -> Tuple[str, ...]:
+        canon = tuple(_canon_two(g) for g in v)
+        if len(set(canon)) != len(canon):
+            raise ValueError(f"Duplicate two-qubit gates in coupling: {list(v)}")
+        return canon
 
 
 class Topology(BaseModel):
     """Processor topology definition."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     type: Literal["line", "ring", "fully_connected", "custom"]
-    couplings: Optional[List[Coupling]] = None
+    couplings: Optional[Tuple[Coupling, ...]] = None
 
     @model_validator(mode="after")
     def validate_couplings_presence(self) -> "Topology":
@@ -95,31 +120,37 @@ class Topology(BaseModel):
 class GateSet(BaseModel):
     """Allowed gate names for the processor."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
-    single_qubit: List[str] = Field(..., min_length=1)
-    two_qubit: List[str] = Field(default_factory=list)
+    single_qubit: Tuple[str, ...] = Field(..., min_length=1)
+    two_qubit: Tuple[str, ...] = ()
 
     @field_validator("single_qubit")
     @classmethod
-    def validate_single_gates(cls, v: List[str]) -> List[str]:
-        return [_canon_single(g) for g in v]
+    def validate_single_gates(cls, v: Tuple[str, ...]) -> Tuple[str, ...]:
+        canon = tuple(_canon_single(g) for g in v)
+        if len(set(canon)) != len(canon):
+            raise ValueError(f"Duplicate single-qubit gates in gate_set: {list(v)}")
+        return canon
 
     @field_validator("two_qubit")
     @classmethod
-    def validate_two_gates(cls, v: List[str]) -> List[str]:
-        return [_canon_two(g) for g in v]
+    def validate_two_gates(cls, v: Tuple[str, ...]) -> Tuple[str, ...]:
+        canon = tuple(_canon_two(g) for g in v)
+        if len(set(canon)) != len(canon):
+            raise ValueError(f"Duplicate two-qubit gates in gate_set: {list(v)}")
+        return canon
 
 
 class SimulationConfig(BaseModel):
     """Simulation-related defaults and resource limits."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     default_backend: Literal["aer", "reference"] = "aer"
-    max_shots: Optional[int] = None
-    max_qubits: Optional[int] = None
-    precision: Literal["complex64", "complex128"] = "complex128"
+    max_shots: Optional[StrictInt] = None
+    max_qubits: Optional[StrictInt] = None
+    precision: Literal["complex128"] = "complex128"
 
     @field_validator("max_shots", "max_qubits")
     @classmethod
@@ -132,20 +163,20 @@ class SimulationConfig(BaseModel):
 class ProcessorNoiseFlag(BaseModel):
     """Optional noise flag inside processor configuration."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
-    enabled: bool = False
+    enabled: StrictBool = False
 
 
 class ProcessorBody(BaseModel):
     """Core processor specification under the ``processor`` key."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: str = Field(..., min_length=1)
-    model_type: str = Field(..., min_length=1)
-    qubits: int = Field(..., ge=1)
-    qubit_ids: Optional[List[str]] = None
+    model_type: ProcessorModelType
+    qubits: StrictInt = Field(..., ge=1)
+    qubit_ids: Optional[Tuple[str, ...]] = None
     topology: Topology
     gate_set: GateSet
     simulation: SimulationConfig
@@ -205,10 +236,17 @@ class ProcessorBody(BaseModel):
 class ProcessorConfig(BaseModel):
     """Top-level processor configuration model."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     schema_version: Literal[1]
     processor: ProcessorBody
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def reject_bool_schema_version(cls, v: object) -> object:
+        if isinstance(v, bool):
+            raise ValueError("schema_version must be integer 1, not bool")
+        return v
 
     @property
     def name(self) -> str:

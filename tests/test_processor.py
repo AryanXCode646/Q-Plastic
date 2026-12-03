@@ -3,6 +3,7 @@
 import pathlib
 
 import pytest
+from pydantic import ValidationError
 
 from qplastic.processor import (
     ProcessorConfig,
@@ -36,7 +37,7 @@ def test_processor_schema_validation_rejects_invalid_configs(tmp_path: pathlib.P
         return ProcessorConfig.load(p)
 
     # Unsupported schema version
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError, match="schema_version"):
         _write_and_load(
             """
 schema_version: 2
@@ -51,7 +52,7 @@ processor:
         )
 
     # Unknown field (extra="forbid")
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError, match="unknown_typo_field"):
         _write_and_load(
             """
 schema_version: 1
@@ -67,7 +68,7 @@ processor:
         )
 
     # Self-connection
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError, match="itself"):
         _write_and_load(
             """
 schema_version: 1
@@ -87,7 +88,7 @@ processor:
         )
 
     # Duplicate connection
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError, match="Duplicate coupling"):
         _write_and_load(
             """
 schema_version: 1
@@ -110,7 +111,7 @@ processor:
         )
 
     # Out-of-range qubit index
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError, match="out of range"):
         _write_and_load(
             """
 schema_version: 1
@@ -130,7 +131,7 @@ processor:
         )
 
     # Unsupported gate name
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError, match="Unsupported single-qubit gate"):
         _write_and_load(
             """
 schema_version: 1

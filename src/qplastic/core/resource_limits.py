@@ -7,7 +7,7 @@ conservative workspace/result-buffer overhead, and checks against available RAM.
 from __future__ import annotations
 
 import math
-from typing import Literal
+from typing import Literal, Optional
 
 try:
     import psutil  # type: ignore
@@ -15,8 +15,8 @@ except ImportError:  # pragma: no cover
     psutil = None
 
 
-def _available_ram_bytes() -> int:
-    """Return the amount of *available* RAM in bytes."""
+def _available_ram_bytes() -> Optional[int]:
+    """Return the amount of *available* RAM in bytes, or ``None`` if unavailable."""
     if psutil is not None:
         try:
             return int(psutil.virtual_memory().available)
@@ -30,11 +30,11 @@ def _available_ram_bytes() -> int:
                     return int(parts[1]) * 1024
     except Exception:
         pass
-    return 0
+    return None
 
 
-def get_process_rss_bytes() -> int:
-    """Return the current process resident set size (RSS) in bytes, or 0 if unavailable."""
+def get_process_rss_bytes() -> Optional[int]:
+    """Return the current process resident set size (RSS) in bytes, or ``None`` if unavailable."""
     if psutil is not None:
         try:
             return int(psutil.Process().memory_info().rss)
@@ -48,7 +48,7 @@ def get_process_rss_bytes() -> int:
                     return int(parts[1]) * 1024
     except Exception:
         pass
-    return 0
+    return None
 
 
 def estimate_memory(
@@ -112,6 +112,8 @@ def check_memory(
         raise ValueError("safety_factor must be finite and in (0, 1]")
     required = estimate_total_footprint(n_qubits, method=method, precision=precision)
     avail = _available_ram_bytes()
+    if avail is None:
+        return
     if required > safety_factor * avail:
         raise MemoryError(
             f"Requested {method} simulation for {n_qubits} qubits ({precision}) is estimated "
@@ -120,10 +122,44 @@ def check_memory(
         )
 
 
+def check_array_allocation(
+    n_bytes: int,
+    *,
+    label: str = "array",
+    safety_factor: float = 0.8,
+    workspace_multiplier: float = 2.5,
+) -> None:
+    """Preflight check for an arbitrary byte allocation before creating a large array."""
+    if isinstance(n_bytes, bool) or not isinstance(n_bytes, int) or n_bytes < 0:
+        raise ValueError(f"n_bytes must be a non-negative integer, got {n_bytes!r}")
+    if (
+        isinstance(safety_factor, bool)
+        or not math.isfinite(safety_factor)
+        or not (0.0 < safety_factor <= 1.0)
+    ):
+        raise ValueError("safety_factor must be finite and in (0, 1]")
+    if (
+        isinstance(workspace_multiplier, bool)
+        or not math.isfinite(workspace_multiplier)
+        or workspace_multiplier <= 0.0
+    ):
+        raise ValueError("workspace_multiplier must be a finite positive number")
+    required = int(n_bytes * workspace_multiplier)
+    avail = _available_ram_bytes()
+    if avail is None:
+        return
+    if required > safety_factor * avail:
+        raise MemoryError(
+            f"Requested {label} allocation is estimated to need {required / (1024**2):.2f} MiB "
+            f"(with workspace overhead), but only {avail / (1024**2):.2f} MiB is available."
+        )
+
+
 __all__ = [
     "estimate_memory",
     "estimate_total_footprint",
     "check_memory",
+    "check_array_allocation",
     "_available_ram_bytes",
     "get_process_rss_bytes",
 ]
