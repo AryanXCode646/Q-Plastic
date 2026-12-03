@@ -11,7 +11,7 @@ import typer
 
 from ..backends.aer_backend import execute_circuit
 from ..backends.reference_backend import execute_reference
-from ..core.resource_limits import _available_ram_bytes, estimate_memory
+from ..core.resource_limits import estimate_memory, get_memory_diagnostics
 from ..experiments.definitions import bell_state_circuit
 from ..experiments.runner import (
     list_experiments,
@@ -71,12 +71,24 @@ def doctor() -> None:
             ver = "NOT INSTALLED"
         typer.echo(f"  {pkg}: {ver}")
 
-    avail = _available_ram_bytes()
+    diag = get_memory_diagnostics()
     req_2q = estimate_memory(2, "statevector")
-    if avail is not None:
-        typer.echo(f"Available RAM: {avail / (1024**2):.1f} MiB")
+    if diag["effective_available_bytes"] is not None:
+        typer.echo(
+            f"Available RAM: {diag['effective_available_bytes'] / (1024**2):.1f} MiB "
+            f"(status={diag['measurement_status']})"
+        )
+        if diag["cgroup_limit_bytes"] is not None:
+            typer.echo(
+                f"Cgroup ({diag['cgroup_version']}): "
+                f"limit={diag['cgroup_limit_bytes'] / (1024**2):.1f} MiB, "
+                f"available={diag['cgroup_available_bytes'] / (1024**2):.1f} MiB"
+            )
     else:
-        typer.echo("Available RAM: unavailable")
+        typer.echo(
+            f"Available RAM: unavailable (fallback policy budget: "
+            f"{diag['fallback_budget_bytes'] / (1024**2):.1f} MiB)"
+        )
     typer.echo(f"2-qubit statevector memory estimate: {req_2q} bytes")
 
     ops = bell_state_circuit()

@@ -14,9 +14,17 @@ from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
 import numpy as np
 
-from ..backends.aer_backend import execute_circuit
+from ..backends.aer_backend import execute_circuit, execute_noisy_circuit
 from ..backends.reference_backend import execute_reference
 from ..core.resource_limits import check_memory
+from ..noise.aer_adapter import (
+    CircuitNoiseProvenance,
+    NoiseBuildDetails,
+    build_aer_noise_details,
+    evaluate_circuit_noise_provenance,
+)
+from ..noise.config import NoiseConfig
+from ..noise.validation import validate_noise_config
 from ..quantum.circuits import GateOp
 from .config import Coupling, ProcessorConfig
 from .topology import resolve_topology
@@ -39,6 +47,9 @@ class ProcessorExecutionResult:
     noise_enabled: bool = False
     transpiled_gate_counts: Optional[Dict[str, int]] = None
     density_validation: Optional[Dict[str, Any]] = None
+    noise_provenance: Optional[CircuitNoiseProvenance] = None
+    noise_config_hash: Optional[str] = None
+    noise_details: Optional[NoiseBuildDetails] = None
 
 
 class ProcessorService:
@@ -101,38 +112,57 @@ class ProcessorService:
         shots: int = 1024,
         seed: Optional[int] = None,
         noise_model: Any = None,
+        noise_profile: str | pathlib.Path | NoiseConfig | None = None,
         measurements: Optional[Sequence[int]] = None,
     ) -> ProcessorExecutionResult:
         """Validate and execute ``gate_ops`` on the configured processor."""
+        if noise_model is not None and noise_profile is not None:
+            raise ValueError("Provide either noise_profile or noise_model, not both.")
+
         chosen_backend = (backend or self._config.simulation.default_backend).strip().lower()
-        sim_method = "density_matrix" if noise_model is not None else "statevector"
+
+        noise_cfg: Optional[NoiseConfig] = None
+        noise_details: Optional[NoiseBuildDetails] = None
+        noise_cfg_hash: Optional[str] = None
+        aer_noise_model = noise_model
+        if noise_profile is not None:
+            loaded_cfg = (
+                noise_profile
+                if isinstance(noise_profile, NoiseConfig)
+                else NoiseConfig.load(noise_profile)
+            )
+            noise_cfg = loaded_cfg.model_copy(deep=True)
+            validate_noise_config(noise_cfg)
+            noise_cfg_hash = noise_cfg.hash()
+            noise_details = build_aer_noise_details(noise_cfg)
+            aer_noise_model = noise_details.noise_model
+
+        sim_method = "density_matrix" if aer_noise_model is not None else "statevector"
         eff_qubits = self.validate(
             gate_ops,
             n_qubits=n_qubits,
             shots=shots if chosen_backend == "aer" else None,
             method=sim_method if chosen_backend == "aer" else "statevector",
         )
+        meas_list = list(measurements) if measurements is not None else list(range(eff_qubits))
 
         if chosen_backend == "aer":
-            if noise_model is not None:
-                from ..backends.aer_backend import execute_noisy_circuit
-
+            if aer_noise_model is not None:
                 noisy_res = execute_noisy_circuit(
                     gate_ops,
                     eff_qubits,
-                    noise_model=noise_model,
+                    noise_model=aer_noise_model,
                     shots=shots,
                     seed=seed,
                     measurements=measurements,
                 )
-                meas_list = (
-                    list(measurements) if measurements is not None else list(range(eff_qubits))
+                prov = evaluate_circuit_noise_provenance(
+                    noise_cfg,
+                    noise_details,
+                    noisy_res.transpiled_gate_counts,
+                    meas_list,
+                    raw_noise_model=aer_noise_model if noise_cfg is None else None,
                 )
-                executed_insts = set(noisy_res.transpiled_gate_counts.keys())
-                if meas_list:
-                    executed_insts.add("measure")
-                noise_insts = {str(x) for x in getattr(noise_model, "noise_instructions", ())}
-                actually_noisy = bool(noise_insts & executed_insts)
                 return ProcessorExecutionResult(
                     processor_name=self._config.name,
                     processor_hash=self._config_hash,
@@ -143,12 +173,21 @@ class ProcessorService:
                     counts=noisy_res.counts,
                     statevector=None,
                     density_matrix=noisy_res.density_matrix,
-                    noise_enabled=actually_noisy,
+                    noise_enabled=prov.noise_applied_to_circuit,
                     transpiled_gate_counts=noisy_res.transpiled_gate_counts,
                     density_validation=noisy_res.density_validation,
+                    noise_provenance=prov,
+                    noise_config_hash=noise_cfg_hash,
+                    noise_details=noise_details,
                 )
             counts, sv = execute_circuit(
                 gate_ops, eff_qubits, shots=shots, seed=seed, measurements=measurements
+            )
+            prov = evaluate_circuit_noise_provenance(
+                noise_cfg,
+                noise_details,
+                None,
+                meas_list,
             )
             return ProcessorExecutionResult(
                 processor_name=self._config.name,
@@ -159,15 +198,24 @@ class ProcessorService:
                 shots=shots,
                 counts=counts,
                 statevector=sv,
-                noise_enabled=False,
+                noise_enabled=prov.noise_applied_to_circuit,
+                noise_provenance=prov,
+                noise_config_hash=noise_cfg_hash,
+                noise_details=noise_details,
             )
 
         if chosen_backend == "reference":
-            if noise_model is not None:
+            if aer_noise_model is not None:
                 raise ValueError(
                     "Reference NumPy backend only supports ideal pure-state simulation"
                 )
             sv = execute_reference(gate_ops, eff_qubits)
+            prov = evaluate_circuit_noise_provenance(
+                noise_cfg,
+                noise_details,
+                None,
+                meas_list,
+            )
             return ProcessorExecutionResult(
                 processor_name=self._config.name,
                 processor_hash=self._config_hash,
@@ -177,7 +225,10 @@ class ProcessorService:
                 shots=None,
                 counts=None,
                 statevector=sv,
-                noise_enabled=False,
+                noise_enabled=prov.noise_applied_to_circuit,
+                noise_provenance=prov,
+                noise_config_hash=noise_cfg_hash,
+                noise_details=noise_details,
             )
 
         raise ValueError(f"Unsupported backend {chosen_backend!r}. Expected 'aer' or 'reference'.")
