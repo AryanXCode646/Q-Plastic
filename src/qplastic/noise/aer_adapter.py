@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence
+import copy
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from qiskit_aer.noise import (
     NoiseModel,
@@ -30,57 +31,222 @@ _TIME_UNIT_SCALE_SECONDS: Dict[str, float] = {
 }
 
 
-@dataclass(frozen=True)
+def _freeze_str_list_dict(mapping: Dict[str, List[str]]) -> Tuple[Tuple[str, Tuple[str, ...]], ...]:
+    return tuple((str(k), tuple(str(x) for x in v)) for k, v in mapping.items())
+
+
+def _thaw_str_list_dict(frozen: Tuple[Tuple[str, Tuple[str, ...]], ...]) -> Dict[str, List[str]]:
+    return {k: list(v) for k, v in frozen}
+
+
+@dataclass(frozen=True, init=False)
 class NoiseBuildDetails:
-    """Detailed build record for an Aer ``NoiseModel`` and its effective metadata."""
+    """Detailed build record for an Aer ``NoiseModel`` and its effective metadata.
+
+    All internal collections are stored as immutable snapshots; property
+    accessors and :meth:`to_metadata` return fresh defensive copies so caller
+    mutations cannot alter internal state.
+    """
 
     noise_model: Optional[NoiseModel]
     configured_model: str
-    active_channels: List[str]
-    effective_channels: List[str]
-    target_instructions: Dict[str, List[str]]
-    channel_parameters: Dict[str, Any]
-    composition_order: List[str]
     provenance: str
     effective_noise_applied: bool
     zero_parameter_only: bool
-    skipped_channels: Dict[str, str] = field(default_factory=dict)
+    _active_channels: Tuple[str, ...]
+    _effective_channels: Tuple[str, ...]
+    _target_instructions: Tuple[Tuple[str, Tuple[str, ...]], ...]
+    _channel_parameters: Dict[str, Any]
+    _composition_order: Tuple[str, ...]
+    _skipped_channels: Tuple[Tuple[str, str], ...]
+
+    def __init__(
+        self,
+        *,
+        noise_model: Optional[NoiseModel],
+        configured_model: str,
+        active_channels: Sequence[str],
+        effective_channels: Sequence[str],
+        target_instructions: Dict[str, List[str]],
+        channel_parameters: Dict[str, Any],
+        composition_order: Sequence[str],
+        provenance: str,
+        effective_noise_applied: bool,
+        zero_parameter_only: bool,
+        skipped_channels: Optional[Dict[str, str]] = None,
+    ) -> None:
+        object.__setattr__(self, "noise_model", noise_model)
+        object.__setattr__(self, "configured_model", str(configured_model))
+        object.__setattr__(self, "provenance", str(provenance))
+        object.__setattr__(self, "effective_noise_applied", bool(effective_noise_applied))
+        object.__setattr__(self, "zero_parameter_only", bool(zero_parameter_only))
+        object.__setattr__(self, "_active_channels", tuple(str(x) for x in active_channels))
+        object.__setattr__(self, "_effective_channels", tuple(str(x) for x in effective_channels))
+        object.__setattr__(self, "_target_instructions", _freeze_str_list_dict(target_instructions))
+        object.__setattr__(self, "_channel_parameters", copy.deepcopy(dict(channel_parameters)))
+        object.__setattr__(self, "_composition_order", tuple(str(x) for x in composition_order))
+        object.__setattr__(
+            self,
+            "_skipped_channels",
+            tuple((str(k), str(v)) for k, v in (skipped_channels or {}).items()),
+        )
+
+    @property
+    def active_channels(self) -> List[str]:
+        return list(self._active_channels)
+
+    @property
+    def effective_channels(self) -> List[str]:
+        return list(self._effective_channels)
+
+    @property
+    def target_instructions(self) -> Dict[str, List[str]]:
+        return _thaw_str_list_dict(self._target_instructions)
+
+    @property
+    def channel_parameters(self) -> Dict[str, Any]:
+        return copy.deepcopy(self._channel_parameters)
+
+    @property
+    def composition_order(self) -> List[str]:
+        return list(self._composition_order)
+
+    @property
+    def skipped_channels(self) -> Dict[str, str]:
+        return dict(self._skipped_channels)
 
     def to_metadata(self) -> Dict[str, Any]:
         """Return a JSON-serializable summary for experiment provenance."""
         return {
             "configured_model": self.configured_model,
-            "active_channels": list(self.active_channels),
-            "effective_channels": list(self.effective_channels),
-            "target_instructions": {k: list(v) for k, v in self.target_instructions.items()},
-            "channel_parameters": dict(self.channel_parameters),
-            "composition_order": list(self.composition_order),
+            "active_channels": self.active_channels,
+            "effective_channels": self.effective_channels,
+            "target_instructions": self.target_instructions,
+            "channel_parameters": self.channel_parameters,
+            "composition_order": self.composition_order,
             "provenance": self.provenance,
             "effective_noise_applied": self.effective_noise_applied,
             "zero_parameter_only": self.zero_parameter_only,
-            "skipped_channels": dict(self.skipped_channels),
+            "skipped_channels": self.skipped_channels,
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class CircuitNoiseProvenance:
-    """Circuit-specific noise provenance evaluated against actual executed operations."""
+    """Circuit-specific noise provenance evaluated against actual executed operations.
+
+    All internal collections are stored as immutable snapshots; property
+    accessors and :meth:`to_metadata` return fresh defensive copies.
+    """
 
     noise_requested: bool
     noise_profile_enabled: bool
     noise_configured_nonzero: bool
     noise_model_constructed: bool
-    configured_target_instructions: Dict[str, List[str]]
-    transpiled_instructions: Dict[str, int]
-    aer_noise_instructions: List[str]
-    matched_target_instructions: Dict[str, List[str]]
-    unmatched_target_instructions: Dict[str, List[str]]
-    effective_channels: List[str]
-    skipped_channels: Dict[str, str]
     noise_applied_to_circuit: bool
     noise_skipped_reason: Optional[str]
     readout_noise_applied: bool
-    readout_measured_qubits: List[int]
+    _configured_target_instructions: Tuple[Tuple[str, Tuple[str, ...]], ...]
+    _transpiled_instructions: Tuple[Tuple[str, int], ...]
+    _aer_noise_instructions: Tuple[str, ...]
+    _matched_target_instructions: Tuple[Tuple[str, Tuple[str, ...]], ...]
+    _unmatched_target_instructions: Tuple[Tuple[str, Tuple[str, ...]], ...]
+    _effective_channels: Tuple[str, ...]
+    _skipped_channels: Tuple[Tuple[str, str], ...]
+    _readout_measured_qubits: Tuple[int, ...]
+
+    def __init__(
+        self,
+        *,
+        noise_requested: bool,
+        noise_profile_enabled: bool,
+        noise_configured_nonzero: bool,
+        noise_model_constructed: bool,
+        configured_target_instructions: Dict[str, List[str]],
+        transpiled_instructions: Dict[str, int],
+        aer_noise_instructions: Sequence[str],
+        matched_target_instructions: Dict[str, List[str]],
+        unmatched_target_instructions: Dict[str, List[str]],
+        effective_channels: Sequence[str],
+        skipped_channels: Dict[str, str],
+        noise_applied_to_circuit: bool,
+        noise_skipped_reason: Optional[str],
+        readout_noise_applied: bool,
+        readout_measured_qubits: Sequence[int],
+    ) -> None:
+        object.__setattr__(self, "noise_requested", bool(noise_requested))
+        object.__setattr__(self, "noise_profile_enabled", bool(noise_profile_enabled))
+        object.__setattr__(self, "noise_configured_nonzero", bool(noise_configured_nonzero))
+        object.__setattr__(self, "noise_model_constructed", bool(noise_model_constructed))
+        object.__setattr__(self, "noise_applied_to_circuit", bool(noise_applied_to_circuit))
+        object.__setattr__(self, "noise_skipped_reason", noise_skipped_reason)
+        object.__setattr__(self, "readout_noise_applied", bool(readout_noise_applied))
+        object.__setattr__(
+            self,
+            "_configured_target_instructions",
+            _freeze_str_list_dict(configured_target_instructions),
+        )
+        object.__setattr__(
+            self,
+            "_transpiled_instructions",
+            tuple((str(k), int(v)) for k, v in transpiled_instructions.items()),
+        )
+        object.__setattr__(
+            self,
+            "_aer_noise_instructions",
+            tuple(str(x) for x in aer_noise_instructions),
+        )
+        object.__setattr__(
+            self,
+            "_matched_target_instructions",
+            _freeze_str_list_dict(matched_target_instructions),
+        )
+        object.__setattr__(
+            self,
+            "_unmatched_target_instructions",
+            _freeze_str_list_dict(unmatched_target_instructions),
+        )
+        object.__setattr__(self, "_effective_channels", tuple(str(x) for x in effective_channels))
+        object.__setattr__(
+            self,
+            "_skipped_channels",
+            tuple((str(k), str(v)) for k, v in skipped_channels.items()),
+        )
+        object.__setattr__(
+            self, "_readout_measured_qubits", tuple(int(q) for q in readout_measured_qubits)
+        )
+
+    @property
+    def configured_target_instructions(self) -> Dict[str, List[str]]:
+        return _thaw_str_list_dict(self._configured_target_instructions)
+
+    @property
+    def transpiled_instructions(self) -> Dict[str, int]:
+        return dict(self._transpiled_instructions)
+
+    @property
+    def aer_noise_instructions(self) -> List[str]:
+        return list(self._aer_noise_instructions)
+
+    @property
+    def matched_target_instructions(self) -> Dict[str, List[str]]:
+        return _thaw_str_list_dict(self._matched_target_instructions)
+
+    @property
+    def unmatched_target_instructions(self) -> Dict[str, List[str]]:
+        return _thaw_str_list_dict(self._unmatched_target_instructions)
+
+    @property
+    def effective_channels(self) -> List[str]:
+        return list(self._effective_channels)
+
+    @property
+    def skipped_channels(self) -> Dict[str, str]:
+        return dict(self._skipped_channels)
+
+    @property
+    def readout_measured_qubits(self) -> List[int]:
+        return list(self._readout_measured_qubits)
 
     def to_metadata(self) -> Dict[str, Any]:
         """Return a JSON-serializable dictionary of circuit-level noise provenance."""
@@ -89,23 +255,17 @@ class CircuitNoiseProvenance:
             "noise_profile_enabled": self.noise_profile_enabled,
             "noise_configured_nonzero": self.noise_configured_nonzero,
             "noise_model_constructed": self.noise_model_constructed,
-            "configured_target_instructions": {
-                k: list(v) for k, v in self.configured_target_instructions.items()
-            },
-            "transpiled_instructions": dict(self.transpiled_instructions),
-            "aer_noise_instructions": list(self.aer_noise_instructions),
-            "matched_target_instructions": {
-                k: list(v) for k, v in self.matched_target_instructions.items()
-            },
-            "unmatched_target_instructions": {
-                k: list(v) for k, v in self.unmatched_target_instructions.items()
-            },
-            "effective_channels": list(self.effective_channels),
-            "skipped_channels": dict(self.skipped_channels),
+            "configured_target_instructions": self.configured_target_instructions,
+            "transpiled_instructions": self.transpiled_instructions,
+            "aer_noise_instructions": self.aer_noise_instructions,
+            "matched_target_instructions": self.matched_target_instructions,
+            "unmatched_target_instructions": self.unmatched_target_instructions,
+            "effective_channels": self.effective_channels,
+            "skipped_channels": self.skipped_channels,
             "noise_applied_to_circuit": self.noise_applied_to_circuit,
             "noise_skipped_reason": self.noise_skipped_reason,
             "readout_noise_applied": self.readout_noise_applied,
-            "readout_measured_qubits": list(self.readout_measured_qubits),
+            "readout_measured_qubits": self.readout_measured_qubits,
         }
 
 
@@ -118,21 +278,22 @@ def _compose_error(existing: Optional[QuantumError], nxt: QuantumError) -> Quant
 
 def build_aer_noise_details(cfg: NoiseConfig) -> NoiseBuildDetails:
     """Build a Qiskit Aer ``NoiseModel`` and full effective-channel metadata from ``cfg``."""
-    if not cfg.enabled:
+    cfg_snap = cfg.model_copy(deep=True)
+    if not cfg_snap.enabled:
         return NoiseBuildDetails(
             noise_model=None,
-            configured_model=cfg.model,
+            configured_model=cfg_snap.model,
             active_channels=[],
             effective_channels=[],
             target_instructions={},
             channel_parameters={},
             composition_order=[],
-            provenance=cfg.provenance,
+            provenance=cfg_snap.provenance,
             effective_noise_applied=False,
             zero_parameter_only=False,
         )
 
-    nb = cfg.noise
+    nb = cfg_snap.noise
     noise_model = NoiseModel()
 
     err_1q_by_gate: Dict[str, QuantumError] = {}
@@ -152,7 +313,7 @@ def build_aer_noise_details(cfg: NoiseConfig) -> NoiseBuildDetails:
         for g in gates:
             err_2q_by_gate[g] = _compose_error(err_2q_by_gate.get(g), err)
 
-    order: List[str] = [str(c) for c in (nb.composition_order or [])]
+    order: List[str] = [str(c) for c in (nb.composition_order or ())]
     for channel_name in order:
         if channel_name == "depolarizing":
             if nb.single_qubit is not None:
@@ -293,13 +454,13 @@ def build_aer_noise_details(cfg: NoiseConfig) -> NoiseBuildDetails:
     if zero_parameter_only:
         return NoiseBuildDetails(
             noise_model=None,
-            configured_model=cfg.model,
+            configured_model=cfg_snap.model,
             active_channels=active_channels,
             effective_channels=[],
             target_instructions=target_instructions,
             channel_parameters=channel_parameters,
             composition_order=order,
-            provenance=cfg.provenance,
+            provenance=cfg_snap.provenance,
             effective_noise_applied=False,
             zero_parameter_only=True,
             skipped_channels=skipped_channels,
@@ -310,13 +471,13 @@ def build_aer_noise_details(cfg: NoiseConfig) -> NoiseBuildDetails:
 
     return NoiseBuildDetails(
         noise_model=noise_model,
-        configured_model=cfg.model,
+        configured_model=cfg_snap.model,
         active_channels=active_channels,
         effective_channels=effective_channels,
         target_instructions=target_instructions,
         channel_parameters=channel_parameters,
         composition_order=order,
-        provenance=cfg.provenance,
+        provenance=cfg_snap.provenance,
         effective_noise_applied=True,
         zero_parameter_only=False,
         skipped_channels=skipped_channels,
@@ -328,8 +489,14 @@ def evaluate_circuit_noise_provenance(
     noise_details: Optional[NoiseBuildDetails],
     transpiled_gate_counts: Optional[Dict[str, int]],
     measurements: Optional[Sequence[int]] = None,
+    *,
+    raw_noise_model: Optional[NoiseModel] = None,
 ) -> CircuitNoiseProvenance:
-    """Evaluate circuit-specific noise provenance from actual executed instructions."""
+    """Authoritative circuit-specific noise provenance evaluator.
+
+    Evaluates whether configured or raw Aer noise actually applies to the
+    transpiled circuit instructions and selected measurements.
+    """
     executed_counts: Dict[str, int] = (
         {str(k): int(v) for k, v in transpiled_gate_counts.items() if int(v) > 0}
         if transpiled_gate_counts is not None
@@ -340,22 +507,72 @@ def evaluate_circuit_noise_provenance(
         executed_counts["measure"] = len(meas_list)
 
     if noise_cfg is None:
+        if raw_noise_model is None:
+            return CircuitNoiseProvenance(
+                noise_requested=False,
+                noise_profile_enabled=False,
+                noise_configured_nonzero=False,
+                noise_model_constructed=False,
+                configured_target_instructions={},
+                transpiled_instructions=executed_counts,
+                aer_noise_instructions=[],
+                matched_target_instructions={},
+                unmatched_target_instructions={},
+                effective_channels=[],
+                skipped_channels={},
+                noise_applied_to_circuit=False,
+                noise_skipped_reason="no_noise_profile_requested",
+                readout_noise_applied=False,
+                readout_measured_qubits=[],
+            )
+        aer_insts = sorted(str(x) for x in getattr(raw_noise_model, "noise_instructions", ()))
+        aer_inst_set = set(aer_insts)
+        executed_inst_set = set(executed_counts.keys())
+        matched_gate_insts = sorted(
+            inst for inst in aer_inst_set if inst != "measure" and inst in executed_inst_set
+        )
+        unmatched_gate_insts = sorted(
+            inst for inst in aer_inst_set if inst != "measure" and inst not in executed_inst_set
+        )
+        readout_configured = "measure" in aer_inst_set
+        readout_applied = readout_configured and bool(meas_list) and "measure" in executed_inst_set
+        matched_targets: Dict[str, List[str]] = {}
+        unmatched_targets: Dict[str, List[str]] = {}
+        eff_channels: List[str] = []
+        skipped: Dict[str, str] = {}
+        if matched_gate_insts or unmatched_gate_insts:
+            matched_targets["raw_quantum"] = matched_gate_insts
+            unmatched_targets["raw_quantum"] = unmatched_gate_insts
+            if matched_gate_insts:
+                eff_channels.append("raw_quantum")
+            else:
+                skipped["raw_quantum"] = "no_matching_circuit_instructions"
+        if readout_configured:
+            if readout_applied:
+                matched_targets["readout"] = ["measure"]
+                unmatched_targets["readout"] = []
+                eff_channels.append("readout")
+            else:
+                matched_targets["readout"] = []
+                unmatched_targets["readout"] = ["measure"]
+                skipped["readout"] = "no_measurements"
+        noise_applied = bool(eff_channels)
         return CircuitNoiseProvenance(
-            noise_requested=False,
-            noise_profile_enabled=False,
-            noise_configured_nonzero=False,
-            noise_model_constructed=False,
-            configured_target_instructions={},
+            noise_requested=True,
+            noise_profile_enabled=True,
+            noise_configured_nonzero=bool(aer_insts),
+            noise_model_constructed=bool(aer_insts),
+            configured_target_instructions={"raw_aer_instructions": aer_insts},
             transpiled_instructions=executed_counts,
-            aer_noise_instructions=[],
-            matched_target_instructions={},
-            unmatched_target_instructions={},
-            effective_channels=[],
-            skipped_channels={},
-            noise_applied_to_circuit=False,
-            noise_skipped_reason="no_noise_profile_requested",
-            readout_noise_applied=False,
-            readout_measured_qubits=[],
+            aer_noise_instructions=aer_insts,
+            matched_target_instructions=matched_targets,
+            unmatched_target_instructions=unmatched_targets,
+            effective_channels=eff_channels,
+            skipped_channels=skipped,
+            noise_applied_to_circuit=noise_applied,
+            noise_skipped_reason=None if noise_applied else "no_matching_circuit_instructions",
+            readout_noise_applied=readout_applied,
+            readout_measured_qubits=meas_list if readout_applied else [],
         )
 
     if not noise_cfg.enabled:
@@ -386,15 +603,13 @@ def evaluate_circuit_noise_provenance(
             noise_profile_enabled=True,
             noise_configured_nonzero=False,
             noise_model_constructed=False,
-            configured_target_instructions={
-                k: list(v) for k, v in noise_details.target_instructions.items()
-            },
+            configured_target_instructions=noise_details.target_instructions,
             transpiled_instructions=executed_counts,
             aer_noise_instructions=[],
             matched_target_instructions={},
             unmatched_target_instructions={},
             effective_channels=[],
-            skipped_channels=dict(noise_details.skipped_channels),
+            skipped_channels=noise_details.skipped_channels,
             noise_applied_to_circuit=False,
             noise_skipped_reason="zero_parameter_only",
             readout_noise_applied=False,
@@ -405,14 +620,14 @@ def evaluate_circuit_noise_provenance(
     aer_inst_set = set(aer_insts)
     executed_inst_set = set(executed_counts.keys())
 
-    matched_targets: Dict[str, List[str]] = {}
-    unmatched_targets: Dict[str, List[str]] = {}
+    matched_targets = {}
+    unmatched_targets = {}
     effective_channels: List[str] = []
-    skipped_channels = dict(noise_details.skipped_channels)
+    skipped_channels = noise_details.skipped_channels
     configured_targets: Dict[str, List[str]] = {}
 
     for ch in noise_details.effective_channels:
-        targets = list(noise_details.target_instructions.get(ch, []))
+        targets = noise_details.target_instructions.get(ch, [])
         configured_targets[ch] = targets
         if ch == "readout":
             if meas_list and "measure" in executed_inst_set and "measure" in aer_inst_set:

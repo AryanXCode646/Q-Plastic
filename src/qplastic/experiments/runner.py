@@ -25,7 +25,11 @@ import numpy as np
 from ..backends.aer_backend import execute_circuit, execute_noisy_circuit
 from ..backends.reference_backend import MAX_REFERENCE_QUBITS, execute_reference
 from ..core.config import QPlasticConfig
-from ..core.resource_limits import check_memory, get_process_rss_bytes
+from ..core.resource_limits import (
+    check_memory,
+    get_memory_diagnostics,
+    get_process_rss_bytes,
+)
 from ..noise import (
     NoiseBuildDetails,
     NoiseConfig,
@@ -218,17 +222,20 @@ def _execute_and_record(
         )
         proc_service = ProcessorService(proc_cfg)
 
-    # Optional noise profile
+    # Optional noise profile (defensive snapshot tied to recorded hash)
     noise_cfg: NoiseConfig | None = None
+    noise_cfg_hash: str | None = None
     noise_details: NoiseBuildDetails | None = None
     aer_noise_model = None
     if noise_profile is not None:
-        noise_cfg = (
+        loaded_noise = (
             noise_profile
             if isinstance(noise_profile, NoiseConfig)
             else NoiseConfig.load(noise_profile)
         )
+        noise_cfg = loaded_noise.model_copy(deep=True)
         validate_noise_config(noise_cfg)
+        noise_cfg_hash = noise_cfg.hash()
         noise_details = build_aer_noise_details(noise_cfg)
         aer_noise_model = noise_details.noise_model
 
@@ -244,6 +251,7 @@ def _execute_and_record(
         ref_state = execute_reference(gate_ops, n_qubits)
         ref_probs = probability_dict(ref_state, n_qubits)
 
+    exec_prov = None
     if proc_service is not None:
         exec_res = proc_service.execute(
             gate_ops,
@@ -251,7 +259,7 @@ def _execute_and_record(
             backend=backend_norm,
             shots=shots,
             seed=seed,
-            noise_model=aer_noise_model,
+            noise_profile=noise_cfg,
             measurements=measurements,
         )
         sim_method = exec_res.simulator_method
@@ -260,6 +268,11 @@ def _execute_and_record(
         noisy_dm = exec_res.density_matrix
         transpiled_gate_counts = exec_res.transpiled_gate_counts
         density_validation = exec_res.density_validation
+        exec_prov = exec_res.noise_provenance
+        if exec_res.noise_details is not None:
+            noise_details = exec_res.noise_details
+        if exec_res.noise_config_hash is not None:
+            noise_cfg_hash = exec_res.noise_config_hash
     else:
         sim_method_mem: Literal["statevector", "density"] = (
             "density" if aer_noise_model is not None else "statevector"
@@ -378,16 +391,23 @@ def _execute_and_record(
 
     duration = time.perf_counter() - start
     versions = _dependency_versions()
+    mem_diag = get_memory_diagnostics()
     rss = get_process_rss_bytes()
+    mem_diag["process_rss_bytes"] = rss
+    mem_diag["rss_measurement_status"] = "available" if rss is not None else "unavailable"
     couplings_meta = (
         [c.model_dump() for c in resolve_topology(proc_cfg)] if proc_cfg is not None else None
     )
     meas_list = list(measurements) if measurements is not None else list(range(n_qubits))
-    circuit_noise_prov = evaluate_circuit_noise_provenance(
-        noise_cfg,
-        noise_details,
-        transpiled_gate_counts,
-        meas_list,
+    circuit_noise_prov = (
+        exec_prov
+        if exec_prov is not None
+        else evaluate_circuit_noise_provenance(
+            noise_cfg,
+            noise_details,
+            transpiled_gate_counts,
+            meas_list,
+        )
     )
     noise_details_meta: Dict[str, Any] | None = None
     if noise_details is not None:
@@ -418,7 +438,7 @@ def _execute_and_record(
         "seed": seed,
         "noise_enabled": circuit_noise_prov.noise_applied_to_circuit,
         "noise_config": noise_cfg.to_dict() if noise_cfg is not None else None,
-        "noise_config_hash": noise_cfg.hash() if noise_cfg is not None else None,
+        "noise_config_hash": noise_cfg_hash,
         "noise_provenance": noise_cfg.provenance if noise_cfg is not None else None,
         "noise_details": noise_details_meta,
         "noise_provenance_details": circuit_noise_prov.to_metadata(),
@@ -426,6 +446,7 @@ def _execute_and_record(
         "duration_seconds": duration,
         "process_rss_bytes": rss,
         "memory_measurement_status": "available" if rss is not None else "unavailable",
+        "memory_diagnostics": mem_diag,
         "dependency_versions": versions,
         "status": "completed",
     }

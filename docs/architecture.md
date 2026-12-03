@@ -12,7 +12,7 @@ Q-Plastic is organized as a Python `src/`-layout package (`src/qplastic/`) with 
   - `states.py`: Pure-state utilities (`zero_state`, `basis_state`, `tensor_product`, `normalize`, `is_normalized`, `state_equal`, `probability_distribution`, `probability_dict`, `expectation_value`, `reduced_density_matrix_two_qubit`, `purity`, `concurrence_two_qubit`) with finite-value, shape, and Hermiticity checks.
 - `src/qplastic/core/`:
   - `config.py`: Workspace root resolution.
-  - `resource_limits.py`: Memory estimators (`estimate_memory`, `estimate_total_footprint`), preflight guard (`check_memory`), available RAM lookup, and process RSS inspection (`get_process_rss_bytes`).
+  - `resource_limits.py`: Memory estimators (`estimate_memory`, `estimate_total_footprint`), Linux cgroup v2/v1-aware memory detection, validated conservative fallback policy (`QPLASTIC_FALLBACK_MEMORY_MB`, default 512 MiB), preflight guards (`check_memory`, `check_array_allocation`), `get_memory_diagnostics()`, and process RSS inspection (`get_process_rss_bytes`).
 - `src/qplastic/processor/`:
   - `config.py`: Pydantic v2 schema (`ProcessorConfig`) with `yaml.safe_load`, `extra="forbid"`, and SHA-256 config hashing.
   - `topology.py`: `line`, `ring`, `fully_connected`, and `custom` coupling generators (`apply_topology`).

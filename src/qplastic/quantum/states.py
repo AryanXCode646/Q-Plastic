@@ -61,20 +61,51 @@ def basis_state(bitstring: str) -> np.ndarray:
     return state
 
 
+def estimate_tensor_product_bytes(*states: np.ndarray) -> int:
+    """Estimate output + dtype-conversion buffer bytes for ``tensor_product(*states)``."""
+    if not states:
+        raise ValueError("At least one state vector required")
+    total_elements = 1
+    conversion_bytes = 0
+    for s in states:
+        arr = np.asarray(s)
+        if arr.size == 0:
+            raise ValueError("state must not be empty")
+        n_elem = int(arr.size)
+        total_elements *= n_elem
+        if arr.dtype != np.complex128:
+            conversion_bytes += n_elem * 16
+    output_bytes = total_elements * 16
+    return output_bytes + conversion_bytes
+
+
 def tensor_product(*states: np.ndarray) -> np.ndarray:
     """Return the Kronecker (tensor) product of the given state vectors.
 
     The leftmost argument corresponds to qubit ``0`` (most-significant) and the
     rightmost to qubit ``n-1`` (least-significant).
-    Enforces a memory preflight check before allocating the combined array.
+    Inspects shapes and dtypes and enforces memory preflight *before* performing
+    any ``complex128`` dtype conversions or Kronecker allocations.
     """
     if not states:
         raise ValueError("At least one state vector required")
-    arrays = [_as_finite_complex_array(s, name="state") for s in states]
+    raw_arrays = []
     total_elements = 1
-    for arr in arrays:
-        total_elements *= int(arr.size)
-    check_array_allocation(total_elements * 16, label="tensor_product")
+    conversion_bytes = 0
+    for s in states:
+        arr = np.asarray(s)
+        if arr.size == 0:
+            raise ValueError("state must not be empty")
+        n_elem = int(arr.size)
+        total_elements *= n_elem
+        if arr.dtype != np.complex128:
+            conversion_bytes += n_elem * 16
+        raw_arrays.append(arr)
+
+    output_bytes = total_elements * 16
+    check_array_allocation(output_bytes + conversion_bytes, label="tensor_product")
+
+    arrays = [_as_finite_complex_array(arr, name="state") for arr in raw_arrays]
     result = arrays[0]
     for arr in arrays[1:]:
         result = np.kron(result, arr)
