@@ -31,6 +31,7 @@ from ..noise import (
     NoiseConfig,
     build_aer_noise_details,
     density_matrix_summary,
+    evaluate_circuit_noise_provenance,
     validate_noise_config,
 )
 from ..processor import ProcessorConfig, ProcessorService, resolve_topology
@@ -381,6 +382,20 @@ def _execute_and_record(
     couplings_meta = (
         [c.model_dump() for c in resolve_topology(proc_cfg)] if proc_cfg is not None else None
     )
+    meas_list = list(measurements) if measurements is not None else list(range(n_qubits))
+    circuit_noise_prov = evaluate_circuit_noise_provenance(
+        noise_cfg,
+        noise_details,
+        transpiled_gate_counts,
+        meas_list,
+    )
+    noise_details_meta: Dict[str, Any] | None = None
+    if noise_details is not None:
+        noise_details_meta = noise_details.to_metadata()
+        noise_details_meta["profile_effective_channels"] = list(noise_details.effective_channels)
+        noise_details_meta.update(circuit_noise_prov.to_metadata())
+        noise_details_meta["effective_noise_applied"] = circuit_noise_prov.noise_applied_to_circuit
+
     metadata: Dict[str, Any] = {
         "experiment_id": experiment_id,
         "experiment": display_name,
@@ -395,17 +410,18 @@ def _execute_and_record(
             {"gate": op.name, "targets": list(op.targets), "params": list(op.params)}
             for op in gate_ops
         ],
-        "measurements": list(measurements) if measurements is not None else list(range(n_qubits)),
+        "measurements": meas_list,
         "backend": backend_norm,
         "simulator_method": sim_method,
         "n_qubits": n_qubits,
         "shots": shots if backend_norm == "aer" else None,
         "seed": seed,
-        "noise_enabled": bool(noise_details is not None and noise_details.effective_noise_applied),
+        "noise_enabled": circuit_noise_prov.noise_applied_to_circuit,
         "noise_config": noise_cfg.to_dict() if noise_cfg is not None else None,
         "noise_config_hash": noise_cfg.hash() if noise_cfg is not None else None,
         "noise_provenance": noise_cfg.provenance if noise_cfg is not None else None,
-        "noise_details": noise_details.to_metadata() if noise_details is not None else None,
+        "noise_details": noise_details_meta,
+        "noise_provenance_details": circuit_noise_prov.to_metadata(),
         "timestamp": timestamp,
         "duration_seconds": duration,
         "process_rss_bytes": rss,
@@ -433,8 +449,8 @@ def run_experiment(
     shots: int = 1024,
     seed: int | None = None,
     results_dir: pathlib.Path | None = None,
-    processor: str | pathlib.Path | None = None,
-    noise_profile: str | pathlib.Path | None = None,
+    processor: str | pathlib.Path | ProcessorConfig | None = None,
+    noise_profile: str | pathlib.Path | NoiseConfig | None = None,
 ) -> Dict[str, Any]:
     """Execute a predefined experiment, persist results atomically, and return the record."""
     canon_name, n_qubits, gate_ops = _load_circuit(name)
@@ -463,8 +479,8 @@ def run_circuit_spec(
     shots: int = 1024,
     seed: int | None = None,
     results_dir: pathlib.Path | None = None,
-    processor: str | pathlib.Path | None = None,
-    noise_profile: str | pathlib.Path | None = None,
+    processor: str | pathlib.Path | ProcessorConfig | None = None,
+    noise_profile: str | pathlib.Path | NoiseConfig | None = None,
 ) -> Dict[str, Any]:
     """Execute a user-defined :class:`CircuitSpec` and atomically persist the record."""
     gate_ops = circuit_spec_to_gate_ops(spec)
@@ -547,10 +563,12 @@ def replay_experiment(
             noise_model=aer_noise_model,
             measurements=measurements,
         )
+        new_sim_method = exec_res.simulator_method
         new_counts = exec_res.counts
         new_sv = exec_res.statevector
         new_dm = exec_res.density_matrix
     elif backend_norm == "reference":
+        new_sim_method = "numpy_local_reference"
         new_counts = None
         new_sv = execute_reference(gate_ops, n_qubits)
         new_dm = None
@@ -563,37 +581,67 @@ def replay_experiment(
             seed=seed,
             measurements=measurements,
         )
+        new_sim_method = noisy_res.simulator_method
         new_counts = noisy_res.counts
         new_sv = None
         new_dm = noisy_res.density_matrix
     else:
+        new_sim_method = "statevector"
         new_counts, new_sv = execute_circuit(
             gate_ops, n_qubits, shots=shots, seed=seed, measurements=measurements
         )
         new_dm = None
 
+    unavailable_reasons: Dict[str, str] = {}
     if new_sv is not None:
         orig_sv_key = "aer_statevector" if backend_norm == "aer" else "reference_statevector"
         if orig_res.get(orig_sv_key) is not None:
             state_match = state_equal(new_sv, _deserialize_statevector(orig_res[orig_sv_key]))
-    if new_dm is not None and orig_res.get("noisy_density_matrix") is not None:
-        density_match = bool(
-            np.allclose(
-                new_dm, _deserialize_density_matrix(orig_res["noisy_density_matrix"]), atol=1e-9
-            )
+        else:
+            unavailable_reasons["state_match"] = f"Stored record lacks {orig_sv_key}"
+    else:
+        unavailable_reasons["state_match"] = (
+            "No pure statevector produced (density-matrix noisy execution)"
         )
-    if new_counts is not None and orig_res.get("counts") is not None and deterministic:
-        counts_match = new_counts == orig_res["counts"]
+
+    if new_dm is not None:
+        if orig_res.get("noisy_density_matrix") is not None:
+            density_match = bool(
+                np.allclose(
+                    new_dm, _deserialize_density_matrix(orig_res["noisy_density_matrix"]), atol=1e-9
+                )
+            )
+        else:
+            unavailable_reasons["density_match"] = "Stored record lacks noisy_density_matrix"
+    else:
+        unavailable_reasons["density_match"] = "No density matrix produced (ideal execution)"
+
+    if new_counts is not None and orig_res.get("counts") is not None:
+        if deterministic:
+            counts_match = new_counts == orig_res["counts"]
+        else:
+            unavailable_reasons["counts_match"] = "Stochastic unseeded execution (seed is None)"
+    else:
+        unavailable_reasons["counts_match"] = "Backend does not produce shot counts"
+
+    stored_sim_method = meta.get("simulator_method")
+    simulator_method_match: bool | None = (
+        new_sim_method == stored_sim_method if stored_sim_method is not None else None
+    )
 
     return {
         "experiment_id": meta.get("experiment_id"),
         "backend": backend_norm,
+        "simulator_method": new_sim_method,
+        "simulator_method_match": simulator_method_match,
+        "measurements": list(measurements) if measurements is not None else list(range(n_qubits)),
         "deterministic": deterministic,
         "processor_hash_match": proc_hash_match,
         "noise_hash_match": noise_hash_match,
         "state_match": state_match,
         "density_match": density_match,
         "counts_match": counts_match,
+        "comparison_unavailable_reasons": unavailable_reasons,
     }
 
 

@@ -71,9 +71,12 @@ def doctor() -> None:
             ver = "NOT INSTALLED"
         typer.echo(f"  {pkg}: {ver}")
 
-    avail_mib = _available_ram_bytes() / (1024**2)
+    avail = _available_ram_bytes()
     req_2q = estimate_memory(2, "statevector")
-    typer.echo(f"Available RAM: {avail_mib:.1f} MiB")
+    if avail is not None:
+        typer.echo(f"Available RAM: {avail / (1024**2):.1f} MiB")
+    else:
+        typer.echo("Available RAM: unavailable")
     typer.echo(f"2-qubit statevector memory estimate: {req_2q} bytes")
 
     ops = bell_state_circuit()

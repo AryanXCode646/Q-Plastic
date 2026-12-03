@@ -15,8 +15,8 @@ except ImportError:  # pragma: no cover
     psutil = None
 
 
-def _available_ram_bytes() -> int:
-    """Return the amount of *available* RAM in bytes."""
+def _available_ram_bytes() -> Optional[int]:
+    """Return the amount of *available* RAM in bytes, or ``None`` if unavailable."""
     if psutil is not None:
         try:
             return int(psutil.virtual_memory().available)
@@ -30,7 +30,7 @@ def _available_ram_bytes() -> int:
                     return int(parts[1]) * 1024
     except Exception:
         pass
-    return 0
+    return None
 
 
 def get_process_rss_bytes() -> Optional[int]:
@@ -112,6 +112,8 @@ def check_memory(
         raise ValueError("safety_factor must be finite and in (0, 1]")
     required = estimate_total_footprint(n_qubits, method=method, precision=precision)
     avail = _available_ram_bytes()
+    if avail is None:
+        return
     if required > safety_factor * avail:
         raise MemoryError(
             f"Requested {method} simulation for {n_qubits} qubits ({precision}) is estimated "
@@ -144,6 +146,8 @@ def check_array_allocation(
         raise ValueError("workspace_multiplier must be a finite positive number")
     required = int(n_bytes * workspace_multiplier)
     avail = _available_ram_bytes()
+    if avail is None:
+        return
     if required > safety_factor * avail:
         raise MemoryError(
             f"Requested {label} allocation is estimated to need {required / (1024**2):.2f} MiB "

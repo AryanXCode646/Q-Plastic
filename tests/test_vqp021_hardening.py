@@ -120,7 +120,7 @@ def test_gateop_immutability_and_adversarial_construction() -> None:
 
 
 def test_cross_backend_agreement_all_supported_gates() -> None:
-    gate_sequences = [
+    gate_sequences: list[list[tuple[str, tuple[int, ...], tuple[float, ...]]]] = [
         [("I", (0,), ()), ("X", (0,), ()), ("Y", (0,), ()), ("Z", (0,), ())],
         [("H", (0,), ()), ("S", (0,), ()), ("T", (0,), ())],
         [("RX", (0,), (0.7,)), ("RY", (0,), (1.1,)), ("RZ", (0,), (-0.4,))],
@@ -182,7 +182,7 @@ def test_ring_topology_edge_cases() -> None:
     assert resolve_topology(_ring_cfg(1)) == []
     c2 = resolve_topology(_ring_cfg(2))
     assert len(c2) == 1
-    assert c2[0].qubits == [0, 1]
+    assert c2[0].qubits == (0, 1)
     assert len(resolve_topology(_ring_cfg(3))) == 3
     assert len(resolve_topology(_ring_cfg(4))) == 4
 

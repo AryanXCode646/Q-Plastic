@@ -16,17 +16,23 @@ Q-Plastic VQP 0.2.1 is a local, CPU-based **ideal and noisy virtual quantum proc
 
 ## Installation
 
+Reproducible installation uses `uv` and the committed `uv.lock` (excluding optional `viz` dependencies by default):
+
 ```bash
-python3 -m venv venv
-source venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -e ".[dev]"
+uv sync --frozen --extra dev
 ```
 
-To regenerate the pinned dependency lock file:
+To verify lock consistency and dependency compatibility:
 
 ```bash
-python -m pip freeze --exclude-editable > requirements.lock
+uv lock --check
+uv pip check
+```
+
+To regenerate `uv.lock` after updating `pyproject.toml`:
+
+```bash
+uv lock
 ```
 
 ## Quick Start (CLI)
