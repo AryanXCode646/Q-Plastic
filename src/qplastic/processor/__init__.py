@@ -5,7 +5,12 @@ Exports the main API for loading, validating, applying topology, and executing
 circuits on configured virtual processors.
 """
 
-from .compiler import CompilationResult, ScheduledOperation, compile_and_schedule
+from .compiler import (
+    CompilationResult,
+    ScheduledOperation,
+    compile_and_schedule,
+    verify_compilation_equivalence,
+)
 from .config import ProcessorConfig
 from .service import ProcessorExecutionResult, ProcessorService
 from .topology import (
@@ -24,6 +29,7 @@ __all__ = [
     "CompilationResult",
     "ScheduledOperation",
     "compile_and_schedule",
+    "verify_compilation_equivalence",
     "validate_circuit",
     "validate_execution_limits",
     "apply_topology",

@@ -6,6 +6,9 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Dict, List, Sequence, Tuple
 
+import numpy as np
+
+from ..backends.reference_backend import _apply_local_gate
 from ..quantum.circuits import GateOp, build_circuit
 from .config import Coupling, ProcessorConfig, Topology
 from .topology import resolve_topology
@@ -31,6 +34,68 @@ class CompilationResult:
     swap_count: int
     schedule: Tuple[ScheduledOperation, ...]
     makespan_s: float
+
+
+def verify_compilation_equivalence(
+    logical_operations: Sequence[GateOp],
+    result: CompilationResult,
+    *,
+    n_qubits: int,
+    atol: float = 1e-9,
+) -> bool:
+    """Exhaustively verify basis-state behavior, including the returned layout.
+
+    This checks all computational basis inputs and rejects leakage into unused
+    physical qubits. The work is exponential in ``n_qubits`` and is capped by
+    the reference simulator's supported width.
+    """
+    if isinstance(n_qubits, bool) or not isinstance(n_qubits, int) or n_qubits < 1:
+        raise ValueError("n_qubits must be a positive integer")
+    if len(result.initial_layout) != n_qubits or len(result.logical_to_physical) != n_qubits:
+        raise ValueError("Compilation layouts must have one entry per logical qubit")
+    physical_width = max(max(result.initial_layout), max(result.logical_to_physical)) + 1
+    if physical_width > 8:
+        raise ValueError("Equivalence verification is limited to 8 physical qubits")
+
+    for basis in range(1 << n_qubits):
+        logical_bits = [(basis >> (n_qubits - 1 - q)) & 1 for q in range(n_qubits)]
+        initial_physical = [0] * physical_width
+        for logical, physical in enumerate(result.initial_layout):
+            initial_physical[physical] = logical_bits[logical]
+        initial_index = 0
+        for bit in initial_physical:
+            initial_index = (initial_index << 1) | bit
+        state = np.zeros(1 << physical_width, dtype=np.complex128)
+        state[initial_index] = 1.0
+        physical_out = state
+        for op in result.operations:
+            physical_out = _apply_local_gate(
+                physical_out.reshape((2,) * physical_width), op
+            ).reshape(-1)
+        logical_out = np.zeros(1 << n_qubits, dtype=np.complex128)
+        for physical_index, amplitude in enumerate(physical_out):
+            bits = [(physical_index >> (physical_width - 1 - q)) & 1 for q in range(physical_width)]
+            logical_bits_out = [bits[result.logical_to_physical[q]] for q in range(n_qubits)]
+            unused = set(range(physical_width)) - set(result.logical_to_physical)
+            if any(bits[q] for q in unused):
+                if abs(amplitude) > atol:
+                    return False
+                continue
+            index = 0
+            for bit in logical_bits_out:
+                index = (index << 1) | bit
+            logical_out[index] = amplitude
+
+        ref = np.zeros(1 << n_qubits, dtype=np.complex128)
+        ref[basis] = 1.0
+        for op in logical_operations:
+            ref = _apply_local_gate(ref.reshape((2,) * n_qubits), op).reshape(-1)
+        overlap = np.vdot(ref, logical_out)
+        if abs(overlap) < atol or not np.allclose(
+            logical_out, overlap / abs(overlap) * ref, atol=atol
+        ):
+            return False
+    return True
 
 
 def _edge_for(a: int, b: int, gate: str, edges: Sequence[Coupling]) -> Coupling | None:
@@ -167,4 +232,9 @@ def compile_and_schedule(
     )
 
 
-__all__ = ["CompilationResult", "ScheduledOperation", "compile_and_schedule"]
+__all__ = [
+    "CompilationResult",
+    "ScheduledOperation",
+    "compile_and_schedule",
+    "verify_compilation_equivalence",
+]

@@ -1,5 +1,5 @@
 from qplastic.processor import ProcessorConfig
-from qplastic.processor.compiler import compile_and_schedule
+from qplastic.processor.compiler import compile_and_schedule, verify_compilation_equivalence
 from qplastic.quantum.circuits import build_circuit
 
 
@@ -38,3 +38,4 @@ def test_routes_nonlocal_gate_and_schedules_with_declared_durations() -> None:
     assert result.logical_to_physical == (1, 0, 2)
     assert result.makespan_s == 210e-9
     assert all(item.end_s > item.start_s for item in result.schedule)
+    assert verify_compilation_equivalence(logical, result, n_qubits=3)
