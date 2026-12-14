@@ -22,7 +22,13 @@ from ..experiments.runner import (
     show_experiment,
 )
 from ..experiments.vqe import run_vqe_ising
-from ..processor import ProcessorConfig, characterize_processor, load_calibration, resolve_topology
+from ..processor import (
+    ProcessorConfig,
+    characterize_processor,
+    compare_processor_designs,
+    load_calibration,
+    resolve_topology,
+)
 from ..quantum.circuit_io import load_circuit_spec
 from ..quantum.states import state_equal
 
@@ -205,6 +211,25 @@ def workload_vqe_ising(
         typer.secho(f"Workload failed: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
     typer.echo(json.dumps(record, indent=2, sort_keys=True))
+
+
+@workload_app.command("compare-circuit")
+def workload_compare_circuit(
+    circuit_path: str = typer.Argument(..., help="Versioned JSON logical circuit"),
+    processor: list[str] = typer.Option(
+        ..., "--processor", help="Candidate processor YAML; repeat at least twice"
+    ),
+    output: str = typer.Option("results/design-comparison.json", "--output"),
+) -> None:
+    """Compile, schedule, and compare one circuit across virtual processors."""
+    try:
+        circuit = load_circuit_spec(circuit_path)
+        candidates = [ProcessorConfig.load(path) for path in processor]
+        report = compare_processor_designs(circuit, candidates, output_path=output)
+    except (FileNotFoundError, ValueError, OSError, MemoryError) as exc:
+        typer.secho(f"Comparison failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(report, indent=2, sort_keys=True))
 
 
 @circuit_app.command("validate")

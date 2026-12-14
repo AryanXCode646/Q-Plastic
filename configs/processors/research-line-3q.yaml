@@ -1,0 +1,18 @@
+schema_version: 1
+processor:
+  name: research-line-3q
+  model_type: constrained_logical
+  qubits: 3
+  qubit_properties:
+    - {qubit: 0, single_qubit_duration_s: 0.00000001, single_qubit_error: 0.001, provenance: {kind: SYNTHETIC}}
+    - {qubit: 1, single_qubit_duration_s: 0.00000001, single_qubit_error: 0.001, provenance: {kind: SYNTHETIC}}
+    - {qubit: 2, single_qubit_duration_s: 0.00000001, single_qubit_error: 0.001, provenance: {kind: SYNTHETIC}}
+  topology:
+    type: custom
+    couplings:
+      - {qubits: [0, 1], directed: false, gates: [cx, swap], properties: {duration_s: 0.0000001, gate_error: 0.02, provenance: {kind: SYNTHETIC}}}
+      - {qubits: [1, 2], directed: false, gates: [cx, swap], properties: {duration_s: 0.0000001, gate_error: 0.02, provenance: {kind: SYNTHETIC}}}
+  gate_set:
+    single_qubit: [h]
+    two_qubit: [cx, swap]
+  simulation: {default_backend: reference}

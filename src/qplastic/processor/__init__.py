@@ -6,6 +6,7 @@ circuits on configured virtual processors.
 """
 
 from .calibration import characterize_processor, load_calibration
+from .design_space import compare_processor_designs
 from .compiler import (
     CompilationResult,
     ScheduledOperation,
@@ -33,6 +34,7 @@ __all__ = [
     "verify_compilation_equivalence",
     "load_calibration",
     "characterize_processor",
+    "compare_processor_designs",
     "validate_circuit",
     "validate_execution_limits",
     "apply_topology",
