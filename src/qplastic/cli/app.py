@@ -13,6 +13,7 @@ from ..backends.aer_backend import execute_circuit
 from ..backends.reference_backend import execute_reference
 from ..core.resource_limits import estimate_memory, get_memory_diagnostics
 from ..experiments.definitions import bell_state_circuit
+from ..experiments.qaoa import run_qaoa_maxcut
 from ..experiments.runner import (
     list_experiments,
     replay_experiment,
@@ -41,9 +42,11 @@ circuit_app = typer.Typer(
     help="Validate and execute user-defined JSON quantum circuits.",
     no_args_is_help=True,
 )
+workload_app = typer.Typer(help="Run research workloads and persist reproducible records.")
 app.add_typer(experiment_app, name="experiment")
 app.add_typer(processor_app, name="processor")
 app.add_typer(circuit_app, name="circuit")
+app.add_typer(workload_app, name="workload")
 
 
 @app.command()
@@ -135,6 +138,37 @@ def processor_characterize(
         typer.secho(f"Calibration failed: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
     typer.echo(json.dumps(report, indent=2, sort_keys=True))
+
+
+@workload_app.command("qaoa-maxcut")
+def workload_qaoa_maxcut(
+    n_qubits: int = typer.Option(..., "--qubits", min=1, max=12),
+    edge: list[str] = typer.Option(..., "--edge", help="Edge as u,v; repeat for each graph edge"),
+    depth: int = typer.Option(1, "--depth", min=1),
+    seed: int = typer.Option(7, "--seed"),
+    maxiter: int = typer.Option(150, "--maxiter", min=1),
+    output_dir: str = typer.Option("results/qaoa", "--output-dir"),
+) -> None:
+    """Run QAOA MaxCut and compare against the exact classical optimum."""
+    try:
+        edges = []
+        for item in edge:
+            parts = item.split(",")
+            if len(parts) != 2:
+                raise ValueError(f"Invalid edge {item!r}; expected u,v")
+            edges.append((int(parts[0]), int(parts[1])))
+        record = run_qaoa_maxcut(
+            n_qubits,
+            edges,
+            p=depth,
+            seed=seed,
+            maxiter=maxiter,
+            results_dir=output_dir,
+        )
+    except (ValueError, OSError, RuntimeError) as exc:
+        typer.secho(f"Workload failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(record, indent=2, sort_keys=True))
 
 
 @circuit_app.command("validate")
