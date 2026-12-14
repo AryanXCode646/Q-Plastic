@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "name": "remote-cnot",
+  "n_qubits": 3,
+  "operations": [
+    {"gate": "h", "targets": [0]},
+    {"gate": "cx", "targets": [0, 2]}
+  ]
+}

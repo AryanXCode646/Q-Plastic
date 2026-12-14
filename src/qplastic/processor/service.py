@@ -21,6 +21,7 @@ from ..noise.aer_adapter import (
     CircuitNoiseProvenance,
     NoiseBuildDetails,
     build_aer_noise_details,
+    build_device_noise_model,
     evaluate_circuit_noise_provenance,
 )
 from ..noise.config import NoiseConfig
@@ -50,6 +51,7 @@ class ProcessorExecutionResult:
     noise_provenance: Optional[CircuitNoiseProvenance] = None
     noise_config_hash: Optional[str] = None
     noise_details: Optional[NoiseBuildDetails] = None
+    device_noise_metadata: Optional[Dict[str, Any]] = None
 
 
 class ProcessorService:
@@ -113,18 +115,24 @@ class ProcessorService:
         seed: Optional[int] = None,
         noise_model: Any = None,
         noise_profile: str | pathlib.Path | NoiseConfig | None = None,
+        device_noise: bool = False,
         measurements: Optional[Sequence[int]] = None,
     ) -> ProcessorExecutionResult:
         """Validate and execute ``gate_ops`` on the configured processor."""
-        if noise_model is not None and noise_profile is not None:
-            raise ValueError("Provide either noise_profile or noise_model, not both.")
+        if sum((noise_model is not None, noise_profile is not None, device_noise)) > 1:
+            raise ValueError("Provide only one of noise_profile, noise_model, or device_noise.")
 
         chosen_backend = (backend or self._config.simulation.default_backend).strip().lower()
 
         noise_cfg: Optional[NoiseConfig] = None
         noise_details: Optional[NoiseBuildDetails] = None
         noise_cfg_hash: Optional[str] = None
+        device_noise_metadata: Optional[Dict[str, Any]] = None
         aer_noise_model = noise_model
+        if device_noise:
+            device_build = build_device_noise_model(self._config)
+            aer_noise_model = device_build.noise_model
+            device_noise_metadata = device_build.metadata
         if noise_profile is not None:
             loaded_cfg = (
                 noise_profile
@@ -179,6 +187,7 @@ class ProcessorService:
                     noise_provenance=prov,
                     noise_config_hash=noise_cfg_hash,
                     noise_details=noise_details,
+                    device_noise_metadata=device_noise_metadata,
                 )
             counts, sv = execute_circuit(
                 gate_ops, eff_qubits, shots=shots, seed=seed, measurements=measurements
@@ -202,6 +211,7 @@ class ProcessorService:
                 noise_provenance=prov,
                 noise_config_hash=noise_cfg_hash,
                 noise_details=noise_details,
+                device_noise_metadata=device_noise_metadata,
             )
 
         if chosen_backend == "reference":
@@ -229,6 +239,7 @@ class ProcessorService:
                 noise_provenance=prov,
                 noise_config_hash=noise_cfg_hash,
                 noise_details=noise_details,
+                device_noise_metadata=device_noise_metadata,
             )
 
         raise ValueError(f"Unsupported backend {chosen_backend!r}. Expected 'aer' or 'reference'.")

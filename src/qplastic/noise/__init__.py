@@ -5,9 +5,11 @@ from .aer_adapter import (
     DEFAULT_1Q_GATES,
     DEFAULT_2Q_GATES,
     CircuitNoiseProvenance,
+    DeviceNoiseBuild,
     NoiseBuildDetails,
     build_aer_noise_details,
     build_aer_noise_model,
+    build_device_noise_model,
     evaluate_circuit_noise_provenance,
 )
 from .config import (
@@ -40,9 +42,11 @@ __all__ = [
     "validate_noise_config",
     "validate_density_matrix",
     "CircuitNoiseProvenance",
+    "DeviceNoiseBuild",
     "NoiseBuildDetails",
     "build_aer_noise_details",
     "build_aer_noise_model",
+    "build_device_noise_model",
     "evaluate_circuit_noise_provenance",
     "DEFAULT_1Q_GATES",
     "DEFAULT_2Q_GATES",

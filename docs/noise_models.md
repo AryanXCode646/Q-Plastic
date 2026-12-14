@@ -32,4 +32,16 @@ Noise profiles are configured via YAML (`schema_version: 1`) and validated by `N
 
 ## Provenance Labels
 
-Every noise profile carries a provenance tag (`ASSUMED`, `ANALYTICAL`, `SIMULATED`, `LITERATURE-SOURCED`, `MEASURED`). All included demo profiles (`configs/noise/*.yaml`) are labeled `ASSUMED`.
+Noise profile provenance values are validated by the noise schema; all included demo profiles (`configs/noise/*.yaml`) are labeled `ASSUMED`. Processor device-property provenance uses `ASSUMED`, `SYNTHETIC`, `IMPORTED_CALIBRATION`, or `MEASURED`. A `MEASURED` label requires source and acquisition metadata but is not independently authenticated by Q-Plastic.
+
+## Heterogeneous device-derived noise
+
+The Python API `build_device_noise_model(processor_config)` derives Aer channels per physical operation. `ProcessorService.execute(..., device_noise=True)` uses this model with the density-matrix backend, and experiment/circuit CLI commands expose `--device-noise` when a processor is supplied. Generic qubit/edge error and duration values apply as fallbacks; operation-specific `gate_calibrations` override the corresponding value. Error values are interpreted as depolarizing parameters. T1/T2 relaxation is applied only when T1, T2, and the selected operation duration are all declared. Readout errors are applied per qubit only when both assignment probabilities are known. Missing properties are listed in `device_noise_details.missing_parameters`; unknown values are never replaced with defaults.
+
+The report retains the processor configuration hash and parameter provenance. For an undirected heterogeneous edge, separate operand-order channels are constructed so endpoint-specific relaxation follows the physical qubit operands. The model is an explicitly parameterized channel construction, not a claim that the supplied values are measured or that the channel captures all hardware effects. Correlated noise, crosstalk, idle-time relaxation, leakage, and pulse-level effects are not included in this adapter. The architecture comparison workflow applies this model to each routed candidate and remaps sampled measurements through the final layout.
+
+## Channel interpretation and source
+
+The configured gate-error value is used as Aer’s depolarizing parameter $\lambda$ in $\mathcal{E}(\rho)=(1-\lambda)\rho+\lambda I/2^n$. It is an explicit channel parameter, not automatically a measured average gate infidelity; conversions between reported fidelities and $\lambda$ depend on the fidelity convention and noise assumptions. See the [Aer depolarizing channel definition](https://qiskit.github.io/qiskit-aer/stubs/qiskit_aer.noise.depolarizing_error.html).
+
+For thermal relaxation over duration $t$, the zero-temperature population relaxation follows $P_1(t)=P_1(0)e^{-t/T_1}$ and coherence decays as $e^{-t/T_2}$. The compatible pure-dephasing rate is $1/T_\phi=1/T_2-1/(2T_1)$, so complete positivity requires $T_2\leq 2T_1$. Q-Plastic delegates the combined channel construction to Aer’s `thermal_relaxation_error(T1, T2, t)`; Aer documents these inputs and constraint in its [API reference](https://qiskit.github.io/qiskit-aer/stubs/qiskit_aer.noise.thermal_relaxation_error.html) and [noise-model tutorial](https://qiskit.github.io/qiskit-aer/tutorials/3_building_noise_models.html). The implementation assumes equilibrium excited-state population zero because no temperature or thermal population is currently represented in the processor schema.

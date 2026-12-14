@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import platform
 import sys
+from pathlib import Path
 from typing import Optional
 
 import typer
@@ -13,6 +14,7 @@ from ..backends.aer_backend import execute_circuit
 from ..backends.reference_backend import execute_reference
 from ..core.resource_limits import estimate_memory, get_memory_diagnostics
 from ..experiments.definitions import bell_state_circuit
+from ..experiments.qaoa import run_qaoa_maxcut
 from ..experiments.runner import (
     list_experiments,
     replay_experiment,
@@ -20,13 +22,26 @@ from ..experiments.runner import (
     run_experiment,
     show_experiment,
 )
-from ..processor import ProcessorConfig, resolve_topology
-from ..quantum.circuit_io import load_circuit_spec
+from ..experiments.vqe import run_vqe_ising
+from ..processor import (
+    ProcessorConfig,
+    analyze_processor_sensitivity,
+    assess_processor_design,
+    characterize_processor,
+    compare_calibration_snapshots,
+    compare_processor_designs,
+    compile_and_schedule,
+    load_calibration,
+    load_calibration_snapshot,
+    resolve_topology,
+    verify_compilation_equivalence,
+)
+from ..quantum.circuit_io import circuit_spec_to_gate_ops, load_circuit_spec
 from ..quantum.states import state_equal
 
 app = typer.Typer(
     name="qplastic",
-    help="Q-Plastic VQP 0.2.1 — Configurable Virtual Quantum Processor CLI",
+    help="Q-Plastic VQP 0.2.2 — Configurable Virtual Quantum Processor CLI",
     no_args_is_help=True,
 )
 experiment_app = typer.Typer(
@@ -41,9 +56,11 @@ circuit_app = typer.Typer(
     help="Validate and execute user-defined JSON quantum circuits.",
     no_args_is_help=True,
 )
+workload_app = typer.Typer(help="Run research workloads and persist reproducible records.")
 app.add_typer(experiment_app, name="experiment")
 app.add_typer(processor_app, name="processor")
 app.add_typer(circuit_app, name="circuit")
+app.add_typer(workload_app, name="workload")
 
 
 @app.command()
@@ -123,6 +140,195 @@ def processor_validate(
     typer.echo(f"  Config hash: {cfg.hash()}")
 
 
+@processor_app.command("characterize")
+def processor_characterize(
+    path: str = typer.Argument(..., help="Path to version-1 calibration YAML"),
+    processor_base: Optional[str] = typer.Option(
+        None, "--processor-base", help="Base processor YAML required for CSV calibration"
+    ),
+    dataset_id: Optional[str] = typer.Option(None, "--dataset-id", help="CSV dataset identifier"),
+    field_map: Optional[str] = typer.Option(
+        None, "--field-map", help="JSON mapping from canonical CSV fields to column names"
+    ),
+) -> None:
+    """Validate imported calibration data and report parameter completeness."""
+    try:
+        mapping = json.loads(field_map) if field_map is not None else None
+        if mapping is not None and not isinstance(mapping, dict):
+            raise ValueError("--field-map must be a JSON object")
+        cfg = load_calibration(
+            path,
+            processor_base=processor_base,
+            dataset_id=dataset_id,
+            field_map=mapping,
+        )
+        report = characterize_processor(cfg)
+    except Exception as exc:
+        typer.secho(f"Calibration failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(report, indent=2, sort_keys=True))
+
+
+@processor_app.command("compare-calibration")
+def processor_compare_calibration(
+    older_path: str = typer.Argument(..., help="Earlier processor or calibration snapshot"),
+    newer_path: str = typer.Argument(..., help="Later processor or calibration snapshot"),
+    output: str = typer.Option(
+        "results/calibration-comparison.json", "--output", help="Comparison report path"
+    ),
+) -> None:
+    """Compare two processor calibration snapshots without imputing missing values."""
+    try:
+        older = load_calibration_snapshot(older_path)
+        newer = load_calibration_snapshot(newer_path)
+        report = compare_calibration_snapshots(older, newer, output_path=output)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        typer.secho(f"Calibration comparison failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(report, indent=2, sort_keys=True))
+
+
+@processor_app.command("inspect")
+def processor_inspect(
+    path: str = typer.Argument(..., help="Path to processor YAML configuration"),
+) -> None:
+    """Validate a virtual processor and report declared parameter completeness."""
+    try:
+        cfg = ProcessorConfig.load(path)
+        report = characterize_processor(cfg)
+        report["model_type"] = cfg.model_type
+        report["topology"] = cfg.topology.type
+    except (FileNotFoundError, ValueError) as exc:
+        typer.secho(f"Inspection failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(report, indent=2, sort_keys=True))
+
+
+@workload_app.command("qaoa-maxcut")
+def workload_qaoa_maxcut(
+    n_qubits: int = typer.Option(..., "--qubits", min=1, max=12),
+    edge: list[str] = typer.Option(..., "--edge", help="Edge as u,v; repeat for each graph edge"),
+    depth: int = typer.Option(1, "--depth", min=1),
+    seed: int = typer.Option(7, "--seed"),
+    maxiter: int = typer.Option(150, "--maxiter", min=1),
+    shots: Optional[int] = typer.Option(
+        None, "--shots", min=1, help="Finite-shot objective evaluations"
+    ),
+    output_dir: str = typer.Option("results/qaoa", "--output-dir"),
+) -> None:
+    """Run QAOA MaxCut and compare against the exact classical optimum."""
+    try:
+        edges = []
+        for item in edge:
+            parts = item.split(",")
+            if len(parts) != 2:
+                raise ValueError(f"Invalid edge {item!r}; expected u,v")
+            edges.append((int(parts[0]), int(parts[1])))
+        record = run_qaoa_maxcut(
+            n_qubits,
+            edges,
+            p=depth,
+            seed=seed,
+            maxiter=maxiter,
+            shots=shots,
+            results_dir=output_dir,
+        )
+    except (ValueError, OSError, RuntimeError) as exc:
+        typer.secho(f"Workload failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(record, indent=2, sort_keys=True))
+
+
+@workload_app.command("vqe-ising")
+def workload_vqe_ising(
+    n_qubits: int = typer.Option(..., "--qubits", min=1, max=8),
+    edge: list[str] = typer.Option(..., "--edge", help="Coupled pair as u,v; repeat as needed"),
+    coupling: float = typer.Option(1.0, "--coupling"),
+    field: float = typer.Option(1.0, "--field"),
+    layers: int = typer.Option(2, "--layers", min=1),
+    seed: int = typer.Option(7, "--seed"),
+    maxiter: int = typer.Option(200, "--maxiter", min=1),
+    shots: Optional[int] = typer.Option(
+        None, "--shots", min=1, help="Shots per Pauli term and objective evaluation"
+    ),
+    output_dir: str = typer.Option("results/vqe", "--output-dir"),
+) -> None:
+    """Run VQE for a transverse-field Ising model and compare with exact diagonalization."""
+    try:
+        edges = []
+        for item in edge:
+            parts = item.split(",")
+            if len(parts) != 2:
+                raise ValueError(f"Invalid edge {item!r}; expected u,v")
+            edges.append((int(parts[0]), int(parts[1])))
+        record = run_vqe_ising(
+            n_qubits,
+            edges,
+            coupling=coupling,
+            field=field,
+            layers=layers,
+            seed=seed,
+            maxiter=maxiter,
+            shots=shots,
+            results_dir=output_dir,
+        )
+    except (ValueError, OSError, RuntimeError) as exc:
+        typer.secho(f"Workload failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(record, indent=2, sort_keys=True))
+
+
+@workload_app.command("compare-circuit")
+def workload_compare_circuit(
+    circuit_path: str = typer.Argument(..., help="Versioned JSON logical circuit"),
+    processor: list[str] = typer.Option(
+        ..., "--processor", help="Candidate processor YAML; repeat at least twice"
+    ),
+    output: str = typer.Option("results/design-comparison.json", "--output"),
+    shots: int = typer.Option(4096, "--shots", min=1),
+    seed: Optional[int] = typer.Option(None, "--seed"),
+) -> None:
+    """Compile, schedule, and compare one circuit across virtual processors."""
+    try:
+        circuit = load_circuit_spec(circuit_path)
+        candidates = [ProcessorConfig.load(path) for path in processor]
+        report = compare_processor_designs(
+            circuit, candidates, output_path=output, shots=shots, seed=seed
+        )
+    except (FileNotFoundError, ValueError, OSError, MemoryError) as exc:
+        typer.secho(f"Comparison failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(report, indent=2, sort_keys=True))
+
+
+@workload_app.command("sensitivity")
+def workload_sensitivity(
+    circuit_path: str = typer.Argument(..., help="Versioned JSON logical circuit"),
+    processor_path: str = typer.Option(..., "--processor", help="Processor YAML configuration"),
+    sweep_path: str = typer.Option(..., "--sweeps", help="JSON map of device parameters to values"),
+    output: str = typer.Option("results/sensitivity.json", "--output"),
+    shots: int = typer.Option(4096, "--shots", min=1),
+    seed: int = typer.Option(42, "--seed"),
+) -> None:
+    """Run explicit one-at-a-time parameter sweeps through compilation and simulation."""
+    try:
+        with Path(sweep_path).open("r", encoding="utf-8") as handle:
+            sweeps = json.load(handle)
+        if not isinstance(sweeps, dict) or any(
+            not isinstance(values, list) for values in sweeps.values()
+        ):
+            raise ValueError("Sweep JSON must map parameter strings to arrays of numeric values")
+        circuit = load_circuit_spec(circuit_path)
+        cfg = ProcessorConfig.load(processor_path)
+        report = analyze_processor_sensitivity(
+            circuit, cfg, sweeps, output_path=output, shots=shots, seed=seed
+        )
+    except (FileNotFoundError, ValueError, OSError, MemoryError) as exc:
+        typer.secho(f"Sensitivity analysis failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(report, indent=2, sort_keys=True))
+
+
 @circuit_app.command("validate")
 def circuit_validate(
     path: str = typer.Argument(..., help="Path to JSON circuit specification file"),
@@ -151,6 +357,88 @@ def circuit_validate(
         typer.echo(f"  Processor:   validated against {processor}")
 
 
+@circuit_app.command("compile")
+def circuit_compile(
+    circuit_path: str = typer.Argument(..., help="Versioned JSON logical circuit"),
+    processor_path: str = typer.Option(..., "--processor", help="Processor YAML configuration"),
+    output: str = typer.Option("results/compiled-circuit.json", "--output"),
+) -> None:
+    """Route, schedule, equivalence-check, and export a circuit for one processor."""
+    try:
+        spec = load_circuit_spec(circuit_path)
+        config = ProcessorConfig.load(processor_path)
+        logical_ops = circuit_spec_to_gate_ops(spec)
+        compiled = compile_and_schedule(logical_ops, config, n_qubits=spec.n_qubits)
+        equivalent = verify_compilation_equivalence(logical_ops, compiled, n_qubits=spec.n_qubits)
+        if not equivalent:
+            raise ValueError(
+                "Routed circuit failed exhaustive basis-state equivalence verification"
+            )
+        report = {
+            "schema_version": 1,
+            "circuit": spec.model_dump(mode="json"),
+            "processor": config.name,
+            "processor_config_hash": config.hash(),
+            "compiled_operations": [
+                {"gate": op.name, "targets": list(op.targets), "params": list(op.params)}
+                for op in compiled.operations
+            ],
+            "initial_layout": list(compiled.initial_layout),
+            "logical_to_physical": list(compiled.logical_to_physical),
+            "swap_count": compiled.swap_count,
+            "original_gate_count": compiled.original_gate_count,
+            "compiled_gate_count": compiled.compiled_gate_count,
+            "single_qubit_gate_count": compiled.single_qubit_gate_count,
+            "two_qubit_gate_count": compiled.two_qubit_gate_count,
+            "added_gate_overhead": compiled.added_gate_overhead,
+            "original_depth": compiled.original_depth,
+            "compiled_depth": compiled.compiled_depth,
+            "routing_strategy": compiled.routing_strategy,
+            "schedule": [
+                {
+                    "gate": item.operation.name,
+                    "targets": list(item.operation.targets),
+                    "start_s": item.start_s,
+                    "end_s": item.end_s,
+                    "control_group": item.control_group,
+                }
+                for item in compiled.schedule
+            ],
+            "makespan_s": compiled.makespan_s,
+            "equivalence_verified": True,
+            "verification": "exhaustive computational-basis inputs up to global phase",
+        }
+        destination = Path(output).expanduser().resolve()
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(
+            json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        report["artifact_path"] = str(destination)
+    except (FileNotFoundError, ValueError, OSError, MemoryError) as exc:
+        typer.secho(f"Compilation failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(report, indent=2, sort_keys=True))
+
+
+@circuit_app.command("assess")
+def circuit_assess(
+    circuit_path: str = typer.Argument(..., help="Versioned JSON logical circuit"),
+    processor_path: str = typer.Option(..., "--processor", help="Processor YAML configuration"),
+    output: str = typer.Option("results/processor-assessment.json", "--output"),
+    shots: int = typer.Option(4096, "--shots", min=1),
+    seed: Optional[int] = typer.Option(None, "--seed"),
+) -> None:
+    """Compile, verify, schedule, simulate, analyze, and export for one processor."""
+    try:
+        spec = load_circuit_spec(circuit_path)
+        config = ProcessorConfig.load(processor_path)
+        report = assess_processor_design(spec, config, output_path=output, shots=shots, seed=seed)
+    except (FileNotFoundError, ValueError, OSError, MemoryError, RuntimeError) as exc:
+        typer.secho(f"Assessment failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(report, indent=2, sort_keys=True))
+
+
 @circuit_app.command("run")
 def circuit_run(
     path: str = typer.Argument(..., help="Path to JSON circuit specification file"),
@@ -163,6 +451,9 @@ def circuit_run(
     noise_profile: Optional[str] = typer.Option(
         None, "--noise-profile", help="Path to noise profile YAML configuration"
     ),
+    device_noise: bool = typer.Option(
+        False, "--device-noise", help="Derive heterogeneous noise from the processor model"
+    ),
 ) -> None:
     """Execute a user-defined JSON circuit and save its experiment record."""
     try:
@@ -174,6 +465,7 @@ def circuit_run(
             seed=seed,
             processor=processor,
             noise_profile=noise_profile,
+            device_noise=device_noise,
         )
     except (FileNotFoundError, ValueError, MemoryError, RuntimeError) as exc:
         typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)
@@ -206,6 +498,9 @@ def experiment_run(
     noise_profile: Optional[str] = typer.Option(
         None, "--noise-profile", help="Path to noise profile YAML configuration"
     ),
+    device_noise: bool = typer.Option(
+        False, "--device-noise", help="Derive heterogeneous noise from the processor model"
+    ),
 ) -> None:
     """Run a predefined quantum experiment and save its record."""
     try:
@@ -216,6 +511,7 @@ def experiment_run(
             seed=seed,
             processor=processor,
             noise_profile=noise_profile,
+            device_noise=device_noise,
         )
     except (FileNotFoundError, ValueError, MemoryError, RuntimeError) as exc:
         typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)

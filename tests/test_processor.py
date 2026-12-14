@@ -1,8 +1,11 @@
 """Category A: Processor configuration, topology, validation, and service tests."""
 
+import hashlib
 import pathlib
+from typing import Any, cast
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from qplastic.processor import (
@@ -28,6 +31,108 @@ def test_load_example_processor_configs() -> None:
         assert cfg.topology.couplings is not None
         assert len(cfg.topology.couplings) == expected_edges
         assert len(cfg.hash()) == 64
+
+
+def test_empty_gate_calibration_defaults_preserve_legacy_hash_serialization() -> None:
+    config = ProcessorConfig.load(REPO_ROOT / "configs/processors/custom-processor.yaml")
+    payload = config.model_dump(mode="json")
+    processor = payload["processor"]
+    for qubit in processor["qubit_properties"]:
+        qubit.pop("gate_calibrations")
+    for coupling in processor["topology"].get("couplings") or ():
+        if coupling["properties"] is not None:
+            coupling["properties"].pop("gate_calibrations")
+    legacy_hash = hashlib.sha256(yaml.safe_dump(payload, sort_keys=True).encode()).hexdigest()
+    assert config.hash() == legacy_hash
+    exported = cast(Any, config.to_dict())
+    assert all(
+        "gate_calibrations" not in item for item in exported["processor"]["qubit_properties"]
+    )
+
+
+def test_heterogeneous_device_parameters_are_optional_and_validated() -> None:
+    cfg = ProcessorConfig.model_validate(
+        {
+            "schema_version": 1,
+            "processor": {
+                "name": "heterogeneous",
+                "model_type": "noisy_logical",
+                "qubits": 2,
+                "qubit_properties": [
+                    {
+                        "qubit": 0,
+                        "t1_s": 30e-6,
+                        "t2_s": 20e-6,
+                        "readout_p01": 0.02,
+                        "single_qubit_duration_s": 25e-9,
+                        "available_gates": ["h", "x"],
+                        "provenance": {"kind": "ASSUMED", "notes": "example only"},
+                    },
+                    {
+                        "qubit": 1,
+                        "frequency_hz": 5.1e9,
+                        "provenance": {"kind": "ASSUMED"},
+                    },
+                ],
+                "topology": {
+                    "type": "custom",
+                    "couplings": [
+                        {
+                            "qubits": [0, 1],
+                            "directed": False,
+                            "gates": ["cx"],
+                            "properties": {
+                                "gate_error": 0.012,
+                                "duration_s": 220e-9,
+                                "provenance": {"kind": "SYNTHETIC"},
+                            },
+                        }
+                    ],
+                },
+                "gate_set": {"single_qubit": ["h", "x"], "two_qubit": ["cx"]},
+                "simulation": {"default_backend": "reference"},
+            },
+        }
+    )
+    assert cfg.processor.qubit_properties[0].t1_s == 30e-6
+    assert cfg.processor.qubit_properties[1].t1_s is None
+    coupling = cfg.topology.couplings
+    assert coupling is not None and coupling[0].properties is not None
+    assert coupling[0].properties.gate_error == 0.012
+
+    invalid = cast(Any, cfg.to_dict())
+    invalid["processor"]["qubit_properties"][0]["t2_s"] = 61e-6
+    with pytest.raises(ValidationError, match="T2 must satisfy"):
+        ProcessorConfig.model_validate(invalid)
+
+    invalid = cast(Any, cfg.to_dict())
+    invalid["processor"]["qubit_properties"][0]["provenance"] = {"kind": "MEASURED"}
+    with pytest.raises(ValidationError, match="MEASURED provenance"):
+        ProcessorConfig.model_validate(invalid)
+
+    invalid = cast(Any, cfg.to_dict())
+    invalid["processor"]["qubit_properties"][0]["provenance"] = None
+    with pytest.raises(ValidationError, match="require provenance"):
+        ProcessorConfig.model_validate(invalid)
+
+    invalid["processor"]["qubit_properties"][0]["provenance"] = {
+        "kind": "MEASURED",
+        "source": "dataset",
+        "acquired_at": "not-a-timestamp",
+    }
+    with pytest.raises(ValidationError, match="ISO-8601"):
+        ProcessorConfig.model_validate(invalid)
+
+    invalid = cast(Any, cfg.to_dict())
+    invalid["processor"]["qubit_properties"][0]["gate_calibrations"] = [
+        {
+            "gate": "rx",
+            "duration_s": 10e-9,
+            "provenance": {"kind": "ASSUMED"},
+        }
+    ]
+    with pytest.raises(ValidationError, match="calibrates unsupported gates"):
+        ProcessorConfig.model_validate(invalid)
 
 
 def test_processor_schema_validation_rejects_invalid_configs(tmp_path: pathlib.Path) -> None:

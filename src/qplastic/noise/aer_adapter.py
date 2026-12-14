@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 from qiskit_aer.noise import (
     NoiseModel,
@@ -19,6 +19,9 @@ from qiskit_aer.noise import (
 
 from .config import AER_1Q_INSTRUCTIONS, AER_2Q_INSTRUCTIONS, NoiseConfig
 from .models import readout_assignment_matrix
+
+if TYPE_CHECKING:
+    from ..processor.config import ProcessorConfig
 
 DEFAULT_1Q_GATES: List[str] = list(AER_1Q_INSTRUCTIONS)
 DEFAULT_2Q_GATES: List[str] = list(AER_2Q_INSTRUCTIONS)
@@ -482,6 +485,226 @@ def build_aer_noise_details(cfg: NoiseConfig) -> NoiseBuildDetails:
         zero_parameter_only=False,
         skipped_channels=skipped_channels,
     )
+
+
+@dataclass(frozen=True)
+class DeviceNoiseBuild:
+    """Aer model and provenance summary derived from heterogeneous device fields."""
+
+    noise_model: Optional[NoiseModel]
+    effective: bool
+    metadata: Dict[str, Any]
+
+
+def build_device_noise_model(config: ProcessorConfig) -> DeviceNoiseBuild:
+    """Build qubit/edge-specific Aer channels from declared device properties.
+
+    Gate error values are interpreted as depolarizing probabilities. Thermal
+    relaxation is added only when T1, T2, and the relevant duration are all
+    explicitly declared. Unknown values are omitted and listed in metadata.
+    """
+    from ..processor.topology import resolve_topology
+
+    model = NoiseModel()
+    missing: List[str] = []
+    applied: List[Dict[str, Any]] = []
+    qubits = {item.qubit: item for item in config.processor.qubit_properties}
+    for q in range(config.qubits):
+        props = qubits.get(q)
+        if props is None:
+            missing.append(f"qubit[{q}]")
+            continue
+        gates_1q = props.available_gates or config.gate_set.single_qubit
+        for gate_name in gates_1q:
+            gate = gate_name.lower()
+            gate_error = props.error_for(gate_name)
+            gate_duration = props.duration_for(gate_name)
+            error: Optional[QuantumError] = None
+            if gate_error is None:
+                missing.append(f"qubit[{q}].{gate_name}.error_probability")
+            if gate_error is not None and gate_error > 0:
+                error = depolarizing_error(gate_error, 1)
+            if props.t1_s is not None and props.t2_s is not None:
+                if gate_duration is None:
+                    missing.append(f"qubit[{q}].{gate_name}.duration_s")
+                elif gate_duration > 0:
+                    thermal = thermal_relaxation_error(props.t1_s, props.t2_s, gate_duration)
+                    error = _compose_error(error, thermal)
+            else:
+                if props.t1_s is None:
+                    missing.append(f"qubit[{q}].t1_s")
+                if props.t2_s is None:
+                    missing.append(f"qubit[{q}].t2_s")
+            if error is not None:
+                model.add_quantum_error(error, [gate], [q])
+                applied.append(
+                    {
+                        "qubits": [q],
+                        "instruction": gate,
+                        "error_probability": gate_error,
+                        "duration_s": gate_duration,
+                        "channels": _channel_tags(props, gate_name),
+                    }
+                )
+        if props.readout_p01 is not None and props.readout_p10 is not None:
+            p01 = props.readout_p01
+            p10 = props.readout_p10
+            if p01 > 0 or p10 > 0:
+                model.add_readout_error(ReadoutError(readout_assignment_matrix(p01, p10)), [q])
+                applied.append({"qubits": [q], "instruction": "measure", "channels": ["readout"]})
+        else:
+            missing.append(f"qubit[{q}].readout_p01/readout_p10 (both required)")
+
+    for edge in resolve_topology(config):
+        edge_props = edge.properties
+        endpoints = edge.qubits
+        if edge_props is None:
+            missing.append(f"coupler{endpoints}.properties")
+            continue
+        gates_2q = [gate.lower() for gate in edge.gates]
+        for gate_name, gate in zip(edge.gates, gates_2q):
+            gate_error = edge_props.error_for(gate_name)
+            gate_duration = edge_props.duration_for(gate_name)
+            depolarizing = (
+                depolarizing_error(gate_error, 2)
+                if gate_error is not None and gate_error > 0
+                else None
+            )
+            q0, q1 = endpoints
+            qarg_orders = [endpoints]
+            if not edge.directed:
+                qarg_orders.append((endpoints[1], endpoints[0]))
+            for qargs in qarg_orders:
+                error = depolarizing
+                qfirst, qsecond = (qubits.get(q) for q in qargs)
+                relaxation_known = all(
+                    item is not None and item.t1_s is not None and item.t2_s is not None
+                    for item in (qfirst, qsecond)
+                )
+                if relaxation_known:
+                    if gate_duration is None:
+                        missing.append(f"coupler{endpoints}.{gate_name}.duration_s")
+                    elif gate_duration > 0:
+                        assert qfirst is not None and qsecond is not None
+                        # Qiskit tensor order follows local qarg order, least-significant first.
+                        relax_first = thermal_relaxation_error(
+                            qfirst.t1_s, qfirst.t2_s, gate_duration
+                        )
+                        relax_second = thermal_relaxation_error(
+                            qsecond.t1_s, qsecond.t2_s, gate_duration
+                        )
+                        error = _compose_error(error, relax_second.tensor(relax_first))
+                else:
+                    for q, item in zip(qargs, (qfirst, qsecond)):
+                        if item is None or item.t1_s is None:
+                            missing.append(f"qubit[{q}].t1_s")
+                        if item is None or item.t2_s is None:
+                            missing.append(f"qubit[{q}].t2_s")
+                if error is not None:
+                    model.add_quantum_error(error, [gate], list(qargs))
+                    applied.append(
+                        {
+                            "qubits": list(qargs),
+                            "instruction": gate,
+                            "error_probability": gate_error,
+                            "duration_s": gate_duration,
+                            "channels": _edge_channel_tags(edge_props, qfirst, qsecond, gate_name),
+                        }
+                    )
+        if any(edge_props.error_for(gate) is None for gate in edge.gates):
+            missing.append(f"coupler{endpoints}.gate_error")
+
+    effective = bool(model.noise_instructions)
+    provenance = {}
+    for item in config.processor.qubit_properties:
+        for parameter in (
+            "t1_s",
+            "t2_s",
+            "readout_p01",
+            "readout_p10",
+            "single_qubit_error",
+            "single_qubit_duration_s",
+            "frequency_hz",
+        ):
+            if getattr(item, parameter) is not None:
+                source = item.provenance_by_parameter.get(parameter, item.provenance)
+                if source is not None:
+                    provenance[f"qubit[{item.qubit}].{parameter}"] = source.model_dump(mode="json")
+        for calibration in item.gate_calibrations:
+            for parameter in ("error_probability", "duration_s"):
+                if getattr(calibration, parameter) is not None:
+                    source = calibration.provenance_by_parameter.get(
+                        parameter, calibration.provenance
+                    )
+                    if source is not None:
+                        provenance[f"qubit[{item.qubit}].{calibration.gate}.{parameter}"] = (
+                            source.model_dump(mode="json")
+                        )
+    for edge in resolve_topology(config):
+        if edge.properties:
+            for parameter in ("gate_error", "duration_s"):
+                if getattr(edge.properties, parameter) is not None:
+                    source = edge.properties.provenance_by_parameter.get(
+                        parameter, edge.properties.provenance
+                    )
+                    if source is not None:
+                        provenance[f"coupler{edge.qubits}.{parameter}"] = source.model_dump(
+                            mode="json"
+                        )
+            for calibration in edge.properties.gate_calibrations:
+                for parameter in ("error_probability", "duration_s"):
+                    if getattr(calibration, parameter) is not None:
+                        source = calibration.provenance_by_parameter.get(
+                            parameter, calibration.provenance
+                        )
+                        if source is not None:
+                            provenance[f"coupler{edge.qubits}.{calibration.gate}.{parameter}"] = (
+                                source.model_dump(mode="json")
+                            )
+    metadata = {
+        "source": "processor_device_model",
+        "processor_name": config.name,
+        "processor_config_hash": config.hash(),
+        "provenance": provenance,
+        "applied_channels": applied,
+        "missing_parameters": sorted(set(missing)),
+        "interpretation": (
+            "generic and per-gate error values are depolarizing parameters; "
+            "thermal channels use declared T1/T2 and gate durations"
+        ),
+        "effective_noise_applied": effective,
+    }
+    return DeviceNoiseBuild(model if effective else None, effective, metadata)
+
+
+def _channel_tags(props: Any, gate: str) -> List[str]:
+    tags = []
+    error = props.error_for(gate)
+    duration = props.duration_for(gate)
+    if error is not None and error > 0:
+        tags.append("depolarizing")
+    if props.t1_s is not None and props.t2_s is not None and duration:
+        tags.append("thermal_relaxation")
+    return tags
+
+
+def _edge_channel_tags(props: Any, q0: Any, q1: Any, gate: str) -> List[str]:
+    tags = []
+    error = props.error_for(gate)
+    duration = props.duration_for(gate)
+    if error is not None and error > 0:
+        tags.append("depolarizing")
+    if (
+        q0 is not None
+        and q1 is not None
+        and q0.t1_s is not None
+        and q0.t2_s is not None
+        and q1.t1_s is not None
+        and q1.t2_s is not None
+        and duration
+    ):
+        tags.append("thermal_relaxation")
+    return tags
 
 
 def evaluate_circuit_noise_provenance(
