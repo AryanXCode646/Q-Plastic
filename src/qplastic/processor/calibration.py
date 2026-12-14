@@ -516,12 +516,12 @@ def characterize_processor(config: ProcessorConfig) -> Dict[str, object]:
                 else:
                     known_gate_parameters += 1
     for edge in edges:
-        props = edge.properties
+        edge_props = edge.properties
         for gate in edge.gates:
-            explicit_gate_records += int(bool(props and props.calibration_for(gate)))
+            explicit_gate_records += int(bool(edge_props and edge_props.calibration_for(gate)))
             values = (
-                ("error_probability", props.error_for(gate) if props else None),
-                ("duration_s", props.duration_for(gate) if props else None),
+                ("error_probability", edge_props.error_for(gate) if edge_props else None),
+                ("duration_s", edge_props.duration_for(gate) if edge_props else None),
             )
             for parameter, value in values:
                 total_gate_parameters += 1

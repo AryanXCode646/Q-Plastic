@@ -44,9 +44,9 @@ def test_empty_gate_calibration_defaults_preserve_legacy_hash_serialization() ->
             coupling["properties"].pop("gate_calibrations")
     legacy_hash = hashlib.sha256(yaml.safe_dump(payload, sort_keys=True).encode()).hexdigest()
     assert config.hash() == legacy_hash
+    exported = cast(Any, config.to_dict())
     assert all(
-        "gate_calibrations" not in item
-        for item in config.to_dict()["processor"]["qubit_properties"]
+        "gate_calibrations" not in item for item in exported["processor"]["qubit_properties"]
     )
 
 
