@@ -9,7 +9,7 @@ Q-Plastic is a local CPU-based classical simulation and virtual processor archit
 - **Quantum simulation:** immutable compact gate operations, big-endian logical ordering, an independent NumPy local-gate backend, and Qiskit Aer statevector and density-matrix execution.
 - **Virtual processor model:** versioned YAML configurations with topology and gate-set validation, sparse heterogeneous qubit and coupler properties, SI units, explicit provenance, and T2 ≤ 2 T1 validation.
 - **Circuit compilation:** topology-aware SWAP routing, final logical-to-physical layout, declared-duration ASAP scheduling, makespan reporting, and exhaustive computational-basis equivalence verification for small circuits.
-- **Noise:** configured depolarizing, amplitude damping, phase damping, thermal relaxation, and readout channels; device-derived per-qubit and per-edge Aer channels preserve heterogeneous values and report missing inputs.
+- **Noise:** configured depolarizing, amplitude damping, phase damping, thermal relaxation, and readout channels; device-derived per-qubit, per-edge, and optional per-gate Aer channels preserve heterogeneous values and report missing inputs.
 - **Calibration analysis:** validate JSON/YAML calibration exports and explicitly mapped CSV with unit conversion; preserve parameter-level source/acquisition/import details and report completeness without imputing unknown values.
 - **Research workloads:** seeded QAOA MaxCut with exact classical enumeration for graphs up to 12 qubits, and VQE for a transverse-field Ising Hamiltonian with exact diagonalization up to 8 qubits.
 - **Architecture comparison:** compile, schedule, ideal-simulate, compare logical output distributions, and export candidate processor reports for a common JSON circuit.
@@ -62,7 +62,7 @@ uv run qplastic experiment run bell-state \
   --processor configs/processors/research-line-3q.yaml --device-noise --seed 42
 ```
 
-For custom circuits, use `qplastic circuit run FILE.json --processor FILE.yaml --device-noise`. Device-derived models use explicitly declared per-qubit/per-edge values. `single_qubit_error` and `gate_error` are interpreted as depolarizing probabilities; relaxation requires T1, T2, and duration. Unknown values are reported, not filled in.
+For custom circuits, use `qplastic circuit run FILE.json --processor FILE.yaml --device-noise`. Device-derived models use explicitly declared per-qubit/per-edge values and optional gate-specific overrides. `single_qubit_error`, `gate_error`, and per-gate `error_probability` are interpreted as depolarizing parameters; relaxation requires T1, T2, and the operation duration. Unknown values are reported, not filled in.
 
 ### Assess one processor end to end
 

@@ -1,9 +1,11 @@
 """Category A: Processor configuration, topology, validation, and service tests."""
 
+import hashlib
 import pathlib
 from typing import Any, cast
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from qplastic.processor import (
@@ -29,6 +31,23 @@ def test_load_example_processor_configs() -> None:
         assert cfg.topology.couplings is not None
         assert len(cfg.topology.couplings) == expected_edges
         assert len(cfg.hash()) == 64
+
+
+def test_empty_gate_calibration_defaults_preserve_legacy_hash_serialization() -> None:
+    config = ProcessorConfig.load(REPO_ROOT / "configs/processors/custom-processor.yaml")
+    payload = config.model_dump(mode="json")
+    processor = payload["processor"]
+    for qubit in processor["qubit_properties"]:
+        qubit.pop("gate_calibrations")
+    for coupling in processor["topology"].get("couplings") or ():
+        if coupling["properties"] is not None:
+            coupling["properties"].pop("gate_calibrations")
+    legacy_hash = hashlib.sha256(yaml.safe_dump(payload, sort_keys=True).encode()).hexdigest()
+    assert config.hash() == legacy_hash
+    assert all(
+        "gate_calibrations" not in item
+        for item in config.to_dict()["processor"]["qubit_properties"]
+    )
 
 
 def test_heterogeneous_device_parameters_are_optional_and_validated() -> None:
@@ -102,6 +121,17 @@ def test_heterogeneous_device_parameters_are_optional_and_validated() -> None:
         "acquired_at": "not-a-timestamp",
     }
     with pytest.raises(ValidationError, match="ISO-8601"):
+        ProcessorConfig.model_validate(invalid)
+
+    invalid = cast(Any, cfg.to_dict())
+    invalid["processor"]["qubit_properties"][0]["gate_calibrations"] = [
+        {
+            "gate": "rx",
+            "duration_s": 10e-9,
+            "provenance": {"kind": "ASSUMED"},
+        }
+    ]
+    with pytest.raises(ValidationError, match="calibrates unsupported gates"):
         ProcessorConfig.model_validate(invalid)
 
 

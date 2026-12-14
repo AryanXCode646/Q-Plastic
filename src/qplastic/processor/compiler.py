@@ -270,10 +270,10 @@ def compile_and_schedule(
             props = next(
                 (p for p in cfg.processor.qubit_properties if p.qubit == op.targets[0]), None
             )
-            duration = props.single_qubit_duration_s if props else None
+            duration = props.duration_for(op.name) if props else None
         else:
             edge = _edge_for(op.targets[0], op.targets[1], op.name, edges)
-            duration = edge.properties.duration_s if edge and edge.properties else None
+            duration = edge.properties.duration_for(op.name) if edge and edge.properties else None
         if duration is None:
             raise ValueError(f"Missing declared duration for {op.name} on {op.targets}")
         start = max(qubit_ready[q] for q in op.targets)

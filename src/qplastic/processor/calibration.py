@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Mapping, Tuple
 
 import yaml
 
-from .config import ProcessorConfig
+from .config import VALID_SINGLE_QUBIT_GATES, VALID_TWO_QUBIT_GATES, ProcessorConfig
 from .topology import resolve_topology
 
 
@@ -77,11 +77,15 @@ def _stamp_import(
 ) -> ProcessorConfig:
     imported_at = dt.datetime.now(dt.timezone.utc).isoformat()
     body = config.processor.model_dump(mode="python")
+    stamped_ids: set[int] = set()
 
     def stamp(provenance: Any, label: str) -> None:
+        if id(provenance) in stamped_ids:
+            return
         check_provenance(provenance, label)
         provenance["imported_at"] = imported_at
         provenance["source"] = f"{dataset_id}:{provenance['source']}"
+        stamped_ids.add(id(provenance))
 
     qubits = []
     for item in body["qubit_properties"]:
@@ -96,12 +100,22 @@ def _stamp_import(
                 "single_qubit_duration_s",
                 "frequency_hz",
             )
-        ):
+        ) or bool(item["gate_calibrations"]):
             if stamp_global and item["provenance"] is not None:
                 stamp(item["provenance"], f"qubit {item['qubit']}")
             if stamp_parameters:
                 for parameter, provenance in item["provenance_by_parameter"].items():
                     stamp(provenance, f"qubit {item['qubit']} {parameter}")
+                for calibration in item["gate_calibrations"]:
+                    if calibration["provenance"] is not None:
+                        stamp(
+                            calibration["provenance"],
+                            f"qubit {item['qubit']} {calibration['gate']}",
+                        )
+                    for parameter, provenance in calibration["provenance_by_parameter"].items():
+                        stamp(
+                            provenance, f"qubit {item['qubit']} {calibration['gate']} {parameter}"
+                        )
         qubits.append(item)
     body["qubit_properties"] = qubits
     couplings = body["topology"].get("couplings")
@@ -109,13 +123,26 @@ def _stamp_import(
         for edge in couplings:
             properties = edge["properties"]
             if properties and (
-                properties["gate_error"] is not None or properties["duration_s"] is not None
+                properties["gate_error"] is not None
+                or properties["duration_s"] is not None
+                or properties["gate_calibrations"]
             ):
                 if stamp_global and properties["provenance"] is not None:
                     stamp(properties["provenance"], f"coupler {edge['qubits']}")
                 if stamp_parameters:
                     for parameter, provenance in properties["provenance_by_parameter"].items():
                         stamp(provenance, f"coupler {edge['qubits']} {parameter}")
+                    for calibration in properties["gate_calibrations"]:
+                        if calibration["provenance"] is not None:
+                            stamp(
+                                calibration["provenance"],
+                                f"coupler {edge['qubits']} {calibration['gate']}",
+                            )
+                        for parameter, provenance in calibration["provenance_by_parameter"].items():
+                            stamp(
+                                provenance,
+                                f"coupler {edge['qubits']} {calibration['gate']} {parameter}",
+                            )
     return ProcessorConfig.model_validate({"schema_version": 1, "processor": body})
 
 
@@ -205,12 +232,42 @@ def _load_csv_calibration(
 
         entity = value("entity").lower()
         parameter = value("parameter")
+        gate_parameter = None
+        gate_name = None
+        scale_parameter = parameter
+        if parameter.startswith(("gate_error_probability:", "gate_duration_s:")):
+            try:
+                prefix, gate_name = parameter.split(":", 1)
+            except ValueError as exc:
+                raise ValueError(
+                    f"CSV row {line_number}: gate parameter must include a gate"
+                ) from exc
+            aliases = {"ID": "I", "CX": "CNOT"}
+            gate_name = aliases.get(gate_name.strip().upper(), gate_name.strip().upper())
+            allowed_gates = VALID_SINGLE_QUBIT_GATES if entity == "qubit" else VALID_TWO_QUBIT_GATES
+            if entity not in {"qubit", "coupler"} or gate_name not in allowed_gates:
+                raise ValueError(
+                    f"CSV row {line_number}: unsupported calibrated gate {gate_name!r} "
+                    f"for entity {entity!r}"
+                )
+            gate_parameter = (
+                "error_probability" if prefix == "gate_error_probability" else "duration_s"
+            )
+            scale_parameter = (
+                "single_qubit_error"
+                if gate_parameter == "error_probability" and entity == "qubit"
+                else (
+                    "gate_error"
+                    if gate_parameter == "error_probability"
+                    else ("single_qubit_duration_s" if entity == "qubit" else "duration_s")
+                )
+            )
         unit = value("unit")
         try:
             numeric_value = float(value("value"))
         except ValueError as exc:
             raise ValueError(f"CSV row {line_number}: value must be numeric") from exc
-        scale_map = _CSV_UNIT_SCALES.get(parameter)
+        scale_map = _CSV_UNIT_SCALES.get(scale_parameter)
         if scale_map is None or unit not in scale_map:
             raise ValueError(
                 f"CSV row {line_number}: unsupported unit {unit!r} for parameter {parameter!r}"
@@ -231,15 +288,15 @@ def _load_csv_calibration(
             "imported_at": imported_at,
             "original_unit": unit,
             "converted_unit": "Hz"
-            if parameter == "frequency_hz"
-            else ("s" if parameter.endswith("_s") else "1"),
+            if scale_parameter == "frequency_hz"
+            else ("s" if scale_parameter.endswith("_s") else "1"),
             "uncertainty": uncertainty,
             "validation_status": "validated_by_qplastic_schema",
             "original_units": {parameter: unit},
             "converted_units": {
                 parameter: "Hz"
-                if parameter == "frequency_hz"
-                else ("s" if parameter.endswith("_s") else "1")
+                if scale_parameter == "frequency_hz"
+                else ("s" if scale_parameter.endswith("_s") else "1")
             },
             "uncertainty_by_parameter": {parameter: uncertainty} if uncertainty is not None else {},
         }
@@ -255,7 +312,7 @@ def _load_csv_calibration(
                 raise ValueError(
                     f"CSV row {line_number}: qubit {qubit} is outside the base processor"
                 )
-            if parameter not in {
+            if gate_parameter is None and parameter not in {
                 "t1_s",
                 "t2_s",
                 "readout_p01",
@@ -268,7 +325,11 @@ def _load_csv_calibration(
                     f"CSV row {line_number}: unsupported qubit parameter {parameter!r}"
                 )
             record = qubit_records.setdefault(qubit, {"qubit": qubit})
-            key: tuple[str, object, str] = (entity, qubit, parameter)
+            key: tuple[str, object, str] = (
+                entity,
+                qubit,
+                f"{gate_parameter}:{gate_name}" if gate_parameter else parameter,
+            )
         elif entity == "coupler":
             pair_text = value("identifier")
             parts = pair_text.split(",")
@@ -282,21 +343,35 @@ def _load_csv_calibration(
                 ) from exc
             if pair not in edge_records:
                 raise ValueError(f"CSV row {line_number}: unknown coupler {pair}")
-            if parameter not in {"gate_error", "duration_s"}:
+            if gate_parameter is None and parameter not in {"gate_error", "duration_s"}:
                 raise ValueError(
                     f"CSV row {line_number}: unsupported coupler parameter {parameter!r}"
                 )
             edge_record = edge_records[pair]
             edge_record["properties"] = edge_record["properties"] or {}
             record = edge_record["properties"]
-            key = (entity, pair, parameter)
+            key = (
+                entity,
+                pair,
+                f"{gate_parameter}:{gate_name}" if gate_parameter else parameter,
+            )
         else:
             raise ValueError(f"CSV row {line_number}: entity must be 'qubit' or 'coupler'")
 
         if key in assigned:
             raise ValueError(f"CSV row {line_number}: conflicting duplicate value for {key}")
-        record.setdefault("provenance_by_parameter", {})[parameter] = provenance
-        record[parameter] = converted
+        if gate_parameter is not None and gate_name is not None:
+            calibrations = list(record.get("gate_calibrations", ()))
+            record["gate_calibrations"] = calibrations
+            calibration = next((item for item in calibrations if item["gate"] == gate_name), None)
+            if calibration is None:
+                calibration = {"gate": gate_name, "provenance_by_parameter": {}}
+                calibrations.append(calibration)
+            calibration.setdefault("provenance_by_parameter", {})[gate_parameter] = provenance
+            calibration[gate_parameter] = converted
+        else:
+            record.setdefault("provenance_by_parameter", {})[parameter] = provenance
+            record[parameter] = converted
         assigned.add(key)
 
     body["qubit_properties"] = list(qubit_records.values())
@@ -328,7 +403,9 @@ def characterize_processor(config: ProcessorConfig) -> Dict[str, object]:
     edges = resolve_topology(config)
     calibrated_edges = 0
     for index, edge in enumerate(edges):
-        if edge.properties is not None and edge.properties.gate_error is not None:
+        if edge.properties is not None and any(
+            edge.properties.error_for(gate) is not None for gate in edge.gates
+        ):
             calibrated_edges += 1
         else:
             missing.append(f"coupler[{index}].gate_error")
@@ -346,14 +423,18 @@ def characterize_processor(config: ProcessorConfig) -> Dict[str, object]:
         if item.single_qubit_duration_s is not None
     ]
     edge_errors = [
-        edge.properties.gate_error
+        value
         for edge in edges
-        if edge.properties and edge.properties.gate_error is not None
+        if edge.properties
+        for gate in edge.gates
+        if (value := edge.properties.error_for(gate)) is not None
     ]
     edge_durations = [
-        edge.properties.duration_s
+        value
         for edge in edges
-        if edge.properties and edge.properties.duration_s is not None
+        if edge.properties
+        for gate in edge.gates
+        if (value := edge.properties.duration_for(gate)) is not None
     ]
     degree = [0] * config.qubits
     for edge in edges:
@@ -366,8 +447,14 @@ def characterize_processor(config: ProcessorConfig) -> Dict[str, object]:
     weak_qubits.sort(key=lambda row: float(row["t1_s"]))
     weak_couplers: List[Tuple[Tuple[int, int], float]] = []
     for edge in edges:
-        if edge.properties is not None and edge.properties.gate_error is not None:
-            weak_couplers.append((edge.qubits, edge.properties.gate_error))
+        errors = (
+            [edge.properties.error_for(gate) for gate in edge.gates]
+            if edge.properties is not None
+            else []
+        )
+        known_errors = [value for value in errors if value is not None]
+        if known_errors:
+            weak_couplers.append((edge.qubits, max(known_errors)))
     weak_couplers.sort(key=lambda row: row[1], reverse=True)
     provenance_covered = 0
     quantitative_records = 0
@@ -377,6 +464,15 @@ def characterize_processor(config: ProcessorConfig) -> Dict[str, object]:
                 quantitative_records += 1
                 if item.provenance is not None or field in item.provenance_by_parameter:
                     provenance_covered += 1
+        for calibration in item.gate_calibrations:
+            for field in ("error_probability", "duration_s"):
+                if getattr(calibration, field) is not None:
+                    quantitative_records += 1
+                    if (
+                        calibration.provenance is not None
+                        or field in calibration.provenance_by_parameter
+                    ):
+                        provenance_covered += 1
     for edge in edges:
         if edge.properties is not None:
             for field in ("gate_error", "duration_s"):
@@ -387,6 +483,52 @@ def characterize_processor(config: ProcessorConfig) -> Dict[str, object]:
                         or field in edge.properties.provenance_by_parameter
                     ):
                         provenance_covered += 1
+            for calibration in edge.properties.gate_calibrations:
+                for field in ("error_probability", "duration_s"):
+                    if getattr(calibration, field) is not None:
+                        quantitative_records += 1
+                        if (
+                            calibration.provenance is not None
+                            or field in calibration.provenance_by_parameter
+                        ):
+                            provenance_covered += 1
+    known_gate_parameters = 0
+    total_gate_parameters = 0
+    explicit_gate_records = 0
+    unknown_gate_parameters: List[str] = []
+    for qubit in range(config.qubits):
+        props = qubit_map.get(qubit)
+        gates = (
+            props.available_gates
+            if props is not None and props.available_gates
+            else config.gate_set.single_qubit
+        )
+        for gate in gates:
+            explicit_gate_records += int(bool(props and props.calibration_for(gate)))
+            values = (
+                ("error_probability", props.error_for(gate) if props else None),
+                ("duration_s", props.duration_for(gate) if props else None),
+            )
+            for parameter, value in values:
+                total_gate_parameters += 1
+                if value is None:
+                    unknown_gate_parameters.append(f"qubit[{qubit}].{gate}.{parameter}")
+                else:
+                    known_gate_parameters += 1
+    for edge in edges:
+        props = edge.properties
+        for gate in edge.gates:
+            explicit_gate_records += int(bool(props and props.calibration_for(gate)))
+            values = (
+                ("error_probability", props.error_for(gate) if props else None),
+                ("duration_s", props.duration_for(gate) if props else None),
+            )
+            for parameter, value in values:
+                total_gate_parameters += 1
+                if value is None:
+                    unknown_gate_parameters.append(f"coupler{edge.qubits}.{gate}.{parameter}")
+                else:
+                    known_gate_parameters += 1
     return {
         "processor": config.name,
         "config_hash": config.hash(),
@@ -402,6 +544,15 @@ def characterize_processor(config: ProcessorConfig) -> Dict[str, object]:
         "provenance_completeness": (
             provenance_covered / quantitative_records if quantitative_records else 1.0
         ),
+        "gate_characteristics": {
+            "known_operation_parameters": known_gate_parameters,
+            "total_operation_parameters": total_gate_parameters,
+            "completeness": (
+                known_gate_parameters / total_gate_parameters if total_gate_parameters else 1.0
+            ),
+            "explicit_gate_calibration_records": explicit_gate_records,
+            "unknown_operation_parameters": unknown_gate_parameters,
+        },
         "t1_s": _distribution(t1_values),
         "t2_s": _distribution(t2_values),
         "readout_error_probability": _distribution(readout_values),
@@ -447,6 +598,12 @@ def _provenance_counts(config: ProcessorConfig) -> Dict[str, int]:
         ):
             if getattr(item, parameter) is not None:
                 entries.append(item.provenance_by_parameter.get(parameter, item.provenance))
+        for calibration in item.gate_calibrations:
+            for parameter in ("error_probability", "duration_s"):
+                if getattr(calibration, parameter) is not None:
+                    entries.append(
+                        calibration.provenance_by_parameter.get(parameter, calibration.provenance)
+                    )
     for edge in resolve_topology(config):
         if edge.properties is not None:
             for parameter in ("gate_error", "duration_s"):
@@ -456,6 +613,14 @@ def _provenance_counts(config: ProcessorConfig) -> Dict[str, int]:
                             parameter, edge.properties.provenance
                         )
                     )
+            for calibration in edge.properties.gate_calibrations:
+                for parameter in ("error_probability", "duration_s"):
+                    if getattr(calibration, parameter) is not None:
+                        entries.append(
+                            calibration.provenance_by_parameter.get(
+                                parameter, calibration.provenance
+                            )
+                        )
     for provenance in entries:
         if provenance is not None:
             counts[provenance.kind] = counts.get(provenance.kind, 0) + 1

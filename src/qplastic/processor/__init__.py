@@ -12,7 +12,7 @@ from .compiler import (
     compile_and_schedule,
     verify_compilation_equivalence,
 )
-from .config import ProcessorConfig
+from .config import GateCalibration, ProcessorConfig
 from .design_space import assess_processor_design, compare_processor_designs
 from .service import ProcessorExecutionResult, ProcessorService
 from .topology import (
@@ -26,6 +26,7 @@ from .validation import validate_circuit, validate_execution_limits
 
 __all__ = [
     "ProcessorConfig",
+    "GateCalibration",
     "ProcessorService",
     "ProcessorExecutionResult",
     "CompilationResult",

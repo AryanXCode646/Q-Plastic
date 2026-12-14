@@ -11,6 +11,11 @@ processor:
       readout_p10: 0.018
       single_qubit_duration_s: 0.00000001
       single_qubit_error: 0.001
+      gate_calibrations:
+        - gate: h
+          duration_s: 0.000000008
+          error_probability: 0.0007
+          provenance: {kind: SYNTHETIC, notes: illustrative H calibration}
       provenance: {kind: SYNTHETIC, notes: illustrative values only}
     - qubit: 1
       t1_s: 0.000025
@@ -37,6 +42,11 @@ processor:
         properties:
           duration_s: 0.00000011
           gate_error: 0.018
+          gate_calibrations:
+            - gate: swap
+              duration_s: 0.00000012
+              error_probability: 0.022
+              provenance: {kind: SYNTHETIC, notes: illustrative SWAP calibration}
           provenance: {kind: SYNTHETIC, notes: illustrative values only}
       - qubits: [1, 2]
         directed: false
@@ -44,6 +54,11 @@ processor:
         properties:
           duration_s: 0.00000009
           gate_error: 0.025
+          gate_calibrations:
+            - gate: cx
+              duration_s: 0.00000008
+              error_probability: 0.016
+              provenance: {kind: SYNTHETIC, notes: illustrative CNOT calibration}
           provenance: {kind: SYNTHETIC, notes: illustrative values only}
   gate_set:
     single_qubit: [h]

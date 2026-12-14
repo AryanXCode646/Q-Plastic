@@ -228,19 +228,29 @@ def _candidate_report(
             "validation": noisy_result.density_validation,
         }
     qubit_properties = {item.qubit: item for item in config.processor.qubit_properties}
-    edge_errors: Dict[tuple[int, int], float | None] = {}
-    for edge in resolve_topology(config):
-        error = edge.properties.gate_error if edge.properties else None
-        edge_errors[(min(edge.qubits), max(edge.qubits))] = error
+    topology_edges = resolve_topology(config)
     error_terms = []
     unknown_errors = 0
     for scheduled in compilation.schedule:
         op = scheduled.operation
         if len(op.targets) == 1:
             props = qubit_properties.get(op.targets[0])
-            error = props.single_qubit_error if props else None
+            error = props.error_for(op.name) if props else None
         else:
-            error = edge_errors.get((min(op.targets), max(op.targets)))
+            edge = next(
+                (
+                    item
+                    for item in topology_edges
+                    if op.name in item.gates
+                    and (
+                        item.qubits == op.targets
+                        if item.directed
+                        else set(item.qubits) == set(op.targets)
+                    )
+                ),
+                None,
+            )
+            error = edge.properties.error_for(op.name) if edge and edge.properties else None
         if error is None:
             unknown_errors += 1
         else:

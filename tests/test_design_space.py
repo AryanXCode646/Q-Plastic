@@ -118,3 +118,39 @@ def test_design_comparison_remaps_selected_measurements_to_logical_order(tmp_pat
         )
         assert sum(row["noisy_counts"].values()) == 256
         assert set(row["noisy_counts"]).issubset({"00", "01", "10", "11"})
+
+
+def test_design_report_uses_operation_specific_error_probability(tmp_path) -> None:
+    data = _processor("per-gate", [(0, 1), (1, 2)]).model_dump(mode="python")
+    data["processor"]["qubit_properties"][0]["gate_calibrations"] = [
+        {
+            "gate": "h",
+            "error_probability": 0.004,
+            "provenance": {"kind": "SYNTHETIC"},
+        }
+    ]
+    data["processor"]["topology"]["couplings"][1]["properties"]["gate_calibrations"] = [
+        {
+            "gate": "cx",
+            "error_probability": 0.07,
+            "provenance": {"kind": "SYNTHETIC"},
+        }
+    ]
+    processor = ProcessorConfig.model_validate(data)
+    circuit = CircuitSpec.model_validate(
+        {
+            "schema_version": 1,
+            "name": "per-gate-budget",
+            "n_qubits": 3,
+            "operations": [{"gate": "h", "targets": [0]}, {"gate": "cx", "targets": [0, 2]}],
+        }
+    )
+    report = compare_processor_designs(
+        circuit,
+        [processor, _processor("mesh", [(0, 1), (1, 2), (0, 2)])],
+        output_path=tmp_path / "per-gate.json",
+        shots=32,
+        seed=2,
+    )
+    row = next(item for item in report["candidates"] if item["processor"] == "per-gate")
+    assert row["union_bound_gate_error_budget"] == pytest.approx(0.004 + 0.02 + 0.07)

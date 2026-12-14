@@ -10,6 +10,7 @@ Q-Plastic virtual processors are defined by versioned YAML files (`schema_versio
 - `processor.qubits`: Strict integer $\ge 1$ (booleans rejected).
 - `processor.qubit_ids` *(optional)*: List of unique non-empty strings of length `qubits`.
 - `processor.qubit_properties` *(optional)*: Sparse per-qubit records keyed by integer `qubit`. `t1_s`, `t2_s`, and `single_qubit_duration_s` use seconds; `frequency_hz` uses hertz. Readout values are assignment errors (`p01` means reporting 1 for prepared 0; `p10` means reporting 0 for prepared 1). Missing values stay unknown. `t2_s` must not exceed `2 * t1_s` when both are present.
+- Qubits and couplers may declare `gate_calibrations` records with a canonical `gate`, optional `error_probability`, and optional `duration_s`. Errors are depolarizing parameters; durations are seconds. A gate-specific value overrides its generic per-qubit or per-coupler counterpart, while an omitted gate-specific value falls back to the generic value. Every supplied calibration value requires provenance. Calibrated gates must be in the relevant qubit or coupling gate set.
 - Qubit and coupler provenance can be `ASSUMED`, `SYNTHETIC`, `IMPORTED_CALIBRATION`, or `MEASURED`. A shared `provenance` applies to all values in a record; optional `provenance_by_parameter` overrides it for named fields. `MEASURED` requires a traceable `source` and timezone-aware ISO-8601 `acquired_at`; a label alone cannot establish measurement evidence. `original_unit`, `converted_unit`, `imported_at`, `uncertainty`, `validation_status`, and `notes` preserve context when available.
 - `processor.topology`:
   - `type`: `line`, `ring`, `fully_connected`, or `custom`.
@@ -31,6 +32,7 @@ Q-Plastic virtual processors are defined by versioned YAML files (`schema_versio
 - `fully_connected`: Undirected edges $(i, j)$ for all $0 \le i < j < n$.
 - `custom`: Explicit directed or undirected edges with per-edge gate lists.
 - A coupling's optional `properties` carries gate error and duration in SI seconds. Connectivity alone does not imply calibrated quality; omitted edge properties remain unknown.
+- `properties.gate_calibrations` can override generic edge values independently for `CNOT`, `CZ`, or `SWAP`. Characterization reports include effective per-operation error/duration completeness and explicit per-gate record counts.
 
 Example sparse characterization fields:
 
@@ -62,6 +64,8 @@ These fields describe a virtual device configuration. They do not claim physical
 
 Direct processor execution validates circuits against $1 \le n_{\text{circuit}} \le n_{\text{processor}}$ and $0 \le q < n_{\text{circuit}}$ and rejects topology violations; it does not silently route or reverse CNOT gates. Explicit compilation is available through `qplastic circuit compile` and `compile_and_schedule`. It inserts only native SWAP operations along SWAP-capable links, returns the final logical-to-physical mapping, and requires declared durations to produce a schedule. Directed CNOT reversal remains unsupported and is rejected.
 
+CSV calibration imports support per-gate metric values in the `parameter` column as `gate_error_probability:<gate>` or `gate_duration_s:<gate>`. For example, `gate_error_probability:h` on a qubit row or `gate_duration_s:cx` on a coupler row. The gate must already be supported by the base processor; values use the same explicit probability and time units as generic calibration fields.
+
 ## Example Configurations (`configs/processors/`)
 
 - `ideal-2q.yaml`
@@ -69,3 +73,4 @@ Direct processor execution validates circuits against $1 \le n_{\text{circuit}} 
 - `ring-4q.yaml`
 - `fully-connected-4q.yaml`
 - `custom-processor.yaml`
+- `research-line-3q.yaml` and `research-mesh-3q.yaml` (heterogeneous synthetic co-design candidates; illustrative values)

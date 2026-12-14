@@ -16,7 +16,20 @@ def _document(provenance: dict[str, str]) -> dict[str, object]:
             "model_type": "noisy_logical",
             "qubits": 2,
             "qubit_properties": [
-                {"qubit": 0, "t1_s": 30e-6, "t2_s": 20e-6, "provenance": provenance}
+                {
+                    "qubit": 0,
+                    "t1_s": 30e-6,
+                    "t2_s": 20e-6,
+                    "provenance": provenance,
+                    "gate_calibrations": [
+                        {
+                            "gate": "h",
+                            "error_probability": 0.001,
+                            "duration_s": 20e-9,
+                            "provenance": provenance,
+                        }
+                    ],
+                }
             ],
             "topology": {
                 "type": "custom",
@@ -29,6 +42,14 @@ def _document(provenance: dict[str, str]) -> dict[str, object]:
                             "gate_error": 0.02,
                             "duration_s": 200e-9,
                             "provenance": provenance,
+                            "gate_calibrations": [
+                                {
+                                    "gate": "cx",
+                                    "error_probability": 0.03,
+                                    "duration_s": 250e-9,
+                                    "provenance": provenance,
+                                }
+                            ],
                         },
                     }
                 ],
@@ -51,13 +72,19 @@ def test_calibration_import_tracks_provenance_and_reports_unknowns(tmp_path) -> 
     imported_at = provenance.imported_at
     assert imported_at is not None
     assert provenance.source == "lab-export-2026-04:device-api"
+    gate_provenance = config.processor.qubit_properties[0].gate_calibrations[0].provenance
+    assert gate_provenance is not None
+    assert gate_provenance.imported_at is not None
+    assert gate_provenance.source == "lab-export-2026-04:device-api"
     report = cast(Any, characterize_processor(config))
     assert report["known_qubit_parameters"] == 2
     assert report["calibrated_edges"] == 1
     assert "qubit[1].t1_s" in report["unknown_parameters"]
-    assert report["provenance_counts"]["IMPORTED_CALIBRATION"] == 4
+    assert report["provenance_counts"]["IMPORTED_CALIBRATION"] == 8
+    assert report["gate_characteristics"]["explicit_gate_calibration_records"] == 2
+    assert report["gate_characteristics"]["completeness"] == pytest.approx(2 / 3)
     assert report["t1_s"]["mean"] == pytest.approx(30e-6)
-    assert report["coupler_gate_error_probability"]["max"] == pytest.approx(0.02)
+    assert report["coupler_gate_error_probability"]["max"] == pytest.approx(0.03)
 
 
 def test_calibration_import_rejects_assumed_measurements(tmp_path) -> None:
@@ -137,7 +164,11 @@ def test_csv_calibration_uses_explicit_column_mapping_and_converts_units(tmp_pat
         "qubit,q0,t1_s,30,us,station-A,2026-04-03T12:00:00Z,MEASURED\n"
         "qubit,q0,t2_s,20000,ns,station-B,2026-04-04T12:00:00Z,MEASURED\n"
         'coupler,"0,1",gate_error,2,%,station-A,2026-04-03T12:00:00Z,MEASURED\n'
-        'coupler,"0,1",duration_s,220,ns,station-A,2026-04-03T12:00:00Z,MEASURED\n',
+        'coupler,"0,1",duration_s,220,ns,station-A,2026-04-03T12:00:00Z,MEASURED\n'
+        "qubit,q0,gate_error_probability:x,0.4,%,station-C,2026-04-05T12:00:00Z,MEASURED\n"
+        "qubit,q0,gate_duration_s:x,30,ns,station-C,2026-04-05T12:00:00Z,MEASURED\n"
+        'coupler,"0,1",gate_error_probability:cx,3,%,station-D,2026-04-06T12:00:00Z,MEASURED\n'
+        'coupler,"0,1",gate_duration_s:cx,250,ns,station-D,2026-04-06T12:00:00Z,MEASURED\n',
         encoding="utf-8",
     )
     config = load_calibration(
@@ -154,11 +185,16 @@ def test_csv_calibration_uses_explicit_column_mapping_and_converts_units(tmp_pat
     assert qubit.provenance_by_parameter["t2_s"].source == "csv-2026-04:station-B"
     assert qubit.provenance_by_parameter["t2_s"].original_unit == "ns"
     assert qubit.provenance_by_parameter["frequency_hz"].source == "base-frequency-source"
+    assert qubit.error_for("x") == pytest.approx(0.004)
+    assert qubit.duration_for("x") == pytest.approx(30e-9)
+    assert qubit.gate_calibrations[0].provenance_by_parameter["duration_s"].imported_at is not None
     assert config.processor.topology.couplings is not None
     edge = config.processor.topology.couplings[0]
     assert edge.properties is not None
     assert edge.properties.gate_error == pytest.approx(0.02)
     assert edge.properties.duration_s == pytest.approx(220e-9)
+    assert edge.properties.error_for("cx") == pytest.approx(0.03)
+    assert edge.properties.duration_for("cx") == pytest.approx(250e-9)
     assert edge.properties.provenance is not None
     assert edge.properties.provenance.source == "base-config"
     assert edge.properties.provenance_by_parameter["gate_error"].original_unit == "%"
@@ -166,5 +202,5 @@ def test_csv_calibration_uses_explicit_column_mapping_and_converts_units(tmp_pat
     assert characterization["provenance_completeness"] == 1.0
     provenance_counts = characterization["provenance_counts"]
     assert isinstance(provenance_counts, dict)
-    assert provenance_counts["MEASURED"] == 4
+    assert provenance_counts["MEASURED"] == 8
     assert provenance_counts["SYNTHETIC"] == 1

@@ -150,3 +150,29 @@ def test_undirected_edge_thermal_noise_tracks_reversed_qarg_order() -> None:
     assert q1_excited.density_matrix is not None
     assert q0_excited.density_matrix[2, 2].real == pytest.approx(np.exp(-1.001), abs=2e-7)
     assert q1_excited.density_matrix[1, 1].real == pytest.approx(np.exp(-0.1001), abs=2e-7)
+
+
+def test_gate_specific_noise_parameters_override_generic_values() -> None:
+    data = _heterogeneous_processor().model_dump(mode="python")
+    q0 = data["processor"]["qubit_properties"][0]
+    q0["single_qubit_error"] = 0.01
+    q0["gate_calibrations"] = [
+        {
+            "gate": "x",
+            "error_probability": 0.04,
+            "duration_s": 0.25e-6,
+            "provenance": {"kind": "SYNTHETIC", "source": "per-gate-test"},
+        }
+    ]
+    config = ProcessorConfig.model_validate(data)
+    build = build_device_noise_model(config)
+    x_channel = next(
+        item
+        for item in build.metadata["applied_channels"]
+        if item["qubits"] == [0] and item["instruction"] == "x"
+    )
+    assert x_channel["error_probability"] == pytest.approx(0.04)
+    assert x_channel["duration_s"] == pytest.approx(0.25e-6)
+    assert build.metadata["provenance"]["qubit[0].X.error_probability"]["source"] == (
+        "per-gate-test"
+    )

@@ -79,6 +79,44 @@ class ParameterProvenance(BaseModel):
         return self
 
 
+class GateCalibration(BaseModel):
+    """Per-operation calibration; duration is SI seconds and error is a probability."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    gate: str
+    error_probability: Optional[float] = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    duration_s: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    provenance: Optional[ParameterProvenance] = None
+    provenance_by_parameter: Dict[str, ParameterProvenance] = Field(default_factory=dict)
+
+    @field_validator("gate")
+    @classmethod
+    def canonical_gate(cls, value: str) -> str:
+        gate = value.strip().upper()
+        gate = {"ID": "I", "CX": "CNOT"}.get(gate, gate)
+        if gate not in VALID_SINGLE_QUBIT_GATES | VALID_TWO_QUBIT_GATES:
+            raise ValueError(f"Unsupported calibrated gate {value!r}")
+        return gate
+
+    @model_validator(mode="after")
+    def calibrated_values_have_provenance(self) -> "GateCalibration":
+        if self.error_probability is None and self.duration_s is None:
+            raise ValueError("A gate calibration must declare error_probability or duration_s")
+        for field_name in ("error_probability", "duration_s"):
+            if (
+                getattr(self, field_name) is not None
+                and self.provenance is None
+                and field_name not in self.provenance_by_parameter
+            ):
+                raise ValueError(f"Gate calibration requires provenance for {field_name}")
+        if set(self.provenance_by_parameter) - {"error_probability", "duration_s"}:
+            raise ValueError("Unknown gate-calibration provenance parameter")
+        if any(getattr(self, key) is None for key in self.provenance_by_parameter):
+            raise ValueError("Gate-calibration provenance cannot refer to an unknown value")
+        return self
+
+
 class QubitProperties(BaseModel):
     """Optional heterogeneous qubit characteristics; times are SI seconds, frequency Hz."""
 
@@ -93,6 +131,7 @@ class QubitProperties(BaseModel):
     single_qubit_duration_s: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
     frequency_hz: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
     available_gates: Tuple[str, ...] = ()
+    gate_calibrations: Tuple[GateCalibration, ...] = ()
     provenance: Optional[ParameterProvenance] = None
     provenance_by_parameter: Dict[str, ParameterProvenance] = Field(default_factory=dict)
     metadata: Dict[str, str] = Field(default_factory=dict)
@@ -104,6 +143,36 @@ class QubitProperties(BaseModel):
         if len(result) != len(set(result)):
             raise ValueError("available_gates cannot contain duplicates")
         return result
+
+    @field_validator("gate_calibrations")
+    @classmethod
+    def unique_gate_calibrations(
+        cls, calibrations: Tuple[GateCalibration, ...]
+    ) -> Tuple[GateCalibration, ...]:
+        gates = [item.gate for item in calibrations]
+        if len(gates) != len(set(gates)):
+            raise ValueError("gate_calibrations cannot contain duplicate gates")
+        return calibrations
+
+    def calibration_for(self, gate: str) -> Optional[GateCalibration]:
+        canonical = _canon_single(gate)
+        return next((item for item in self.gate_calibrations if item.gate == canonical), None)
+
+    def error_for(self, gate: str) -> Optional[float]:
+        calibration = self.calibration_for(gate)
+        return (
+            calibration.error_probability
+            if calibration is not None and calibration.error_probability is not None
+            else self.single_qubit_error
+        )
+
+    def duration_for(self, gate: str) -> Optional[float]:
+        calibration = self.calibration_for(gate)
+        return (
+            calibration.duration_s
+            if calibration is not None and calibration.duration_s is not None
+            else self.single_qubit_duration_s
+        )
 
     @model_validator(mode="after")
     def physical_coherence_bound(self) -> "QubitProperties":
@@ -150,6 +219,7 @@ class CouplerProperties(BaseModel):
 
     gate_error: Optional[float] = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     duration_s: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    gate_calibrations: Tuple[GateCalibration, ...] = ()
     provenance: Optional[ParameterProvenance] = None
     provenance_by_parameter: Dict[str, ParameterProvenance] = Field(default_factory=dict)
     metadata: Dict[str, str] = Field(default_factory=dict)
@@ -170,7 +240,30 @@ class CouplerProperties(BaseModel):
             raise ValueError("Unknown coupler parameter in provenance_by_parameter")
         if any(getattr(self, key) is None for key in self.provenance_by_parameter):
             raise ValueError("Parameter provenance cannot be supplied for an unknown coupler value")
+        gates = [item.gate for item in self.gate_calibrations]
+        if len(gates) != len(set(gates)):
+            raise ValueError("gate_calibrations cannot contain duplicate gates")
         return self
+
+    def calibration_for(self, gate: str) -> Optional[GateCalibration]:
+        canonical = _canon_two(gate)
+        return next((item for item in self.gate_calibrations if item.gate == canonical), None)
+
+    def error_for(self, gate: str) -> Optional[float]:
+        calibration = self.calibration_for(gate)
+        return (
+            calibration.error_probability
+            if calibration is not None and calibration.error_probability is not None
+            else self.gate_error
+        )
+
+    def duration_for(self, gate: str) -> Optional[float]:
+        calibration = self.calibration_for(gate)
+        return (
+            calibration.duration_s
+            if calibration is not None and calibration.duration_s is not None
+            else self.duration_s
+        )
 
 
 VALID_SINGLE_QUBIT_GATES: Set[str] = {"I", "X", "Y", "Z", "H", "S", "T", "RX", "RY", "RZ"}
@@ -358,6 +451,14 @@ class ProcessorBody(BaseModel):
                     f"Qubit {item.qubit} lists gates outside gate_set.single_qubit: "
                     f"{sorted(unsupported)}"
                 )
+            unsupported_calibrations = {x.gate for x in item.gate_calibrations} - (
+                set(item.available_gates) if item.available_gates else available_single
+            )
+            if unsupported_calibrations:
+                raise ValueError(
+                    f"Qubit {item.qubit} calibrates unsupported gates: "
+                    f"{sorted(unsupported_calibrations)}"
+                )
 
         if self.topology.couplings is not None:
             allowed_two = set(self.gate_set.two_qubit)
@@ -388,6 +489,15 @@ class ProcessorBody(BaseModel):
                         raise ValueError(
                             f"Coupling {c.qubits} permits gate '{g}' which is not in "
                             f"gate_set.two_qubit ({sorted(allowed_two)})"
+                        )
+                if c.properties is not None:
+                    unsupported_calibrations = {
+                        x.gate for x in c.properties.gate_calibrations
+                    } - set(c.gates)
+                    if unsupported_calibrations:
+                        raise ValueError(
+                            f"Coupling {c.qubits} calibrates gates it does not support: "
+                            f"{sorted(unsupported_calibrations)}"
                         )
         return self
 
@@ -457,7 +567,19 @@ class ProcessorConfig(BaseModel):
 
     def to_dict(self) -> Dict[str, object]:
         """Return a JSON/YAML-serializable dictionary representation."""
-        return self.model_dump(mode="json")
+        data = self.model_dump(mode="json")
+        processor = data["processor"]
+        assert isinstance(processor, dict)
+        for qubit in processor["qubit_properties"]:
+            if not qubit["gate_calibrations"]:
+                qubit.pop("gate_calibrations")
+        topology = processor["topology"]
+        if isinstance(topology, dict):
+            for coupling in topology.get("couplings") or ():
+                properties = coupling.get("properties")
+                if properties is not None and not properties["gate_calibrations"]:
+                    properties.pop("gate_calibrations")
+        return data
 
     def hash(self) -> str:
         """Deterministic SHA-256 hash of the canonical YAML representation."""
@@ -468,6 +590,7 @@ class ProcessorConfig(BaseModel):
 __all__ = [
     "ProcessorConfig",
     "ProcessorBody",
+    "GateCalibration",
     "ProcessorNoiseFlag",
     "Coupling",
     "Topology",

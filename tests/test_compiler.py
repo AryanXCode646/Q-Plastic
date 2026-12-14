@@ -95,3 +95,60 @@ def test_directed_swap_links_are_traversable_but_cnot_direction_is_preserved() -
     reverse = build_circuit([("CNOT", (2, 0), ())], 3)
     with pytest.raises(ValueError, match="supported CNOT edge"):
         compile_and_schedule(reverse, cfg, n_qubits=3)
+
+
+def test_gate_specific_durations_override_legacy_generic_durations() -> None:
+    cfg = ProcessorConfig.model_validate(
+        {
+            "schema_version": 1,
+            "processor": {
+                "name": "per-gate-timing",
+                "model_type": "constrained_logical",
+                "qubits": 2,
+                "qubit_properties": [
+                    {
+                        "qubit": q,
+                        "single_qubit_duration_s": 10e-9,
+                        "provenance": {"kind": "SYNTHETIC"},
+                        "gate_calibrations": [
+                            {
+                                "gate": "h",
+                                "duration_s": 50e-9,
+                                "provenance": {"kind": "SYNTHETIC"},
+                            }
+                        ]
+                        if q == 0
+                        else [],
+                    }
+                    for q in range(2)
+                ],
+                "topology": {
+                    "type": "custom",
+                    "couplings": [
+                        {
+                            "qubits": [0, 1],
+                            "gates": ["cx"],
+                            "properties": {
+                                "duration_s": 100e-9,
+                                "provenance": {"kind": "SYNTHETIC"},
+                                "gate_calibrations": [
+                                    {
+                                        "gate": "cx",
+                                        "duration_s": 250e-9,
+                                        "provenance": {"kind": "SYNTHETIC"},
+                                    }
+                                ],
+                            },
+                        }
+                    ],
+                },
+                "gate_set": {"single_qubit": ["h"], "two_qubit": ["cx"]},
+                "simulation": {"default_backend": "reference"},
+            },
+        }
+    )
+    compilation = compile_and_schedule(
+        build_circuit([("H", (0,), ()), ("CNOT", (0, 1), ())], 2), cfg, n_qubits=2
+    )
+    assert compilation.schedule[0].end_s == pytest.approx(50e-9)
+    assert compilation.schedule[1].end_s == pytest.approx(300e-9)

@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from qplastic.cli.app import app
@@ -41,7 +42,7 @@ def test_processor_inspect_and_circuit_compile_export(tmp_path) -> None:
     assert artifact["compiled_gate_count"] == 3
     assert artifact["original_depth"] == 2
     assert artifact["compiled_depth"] == 3
-    assert artifact["makespan_s"] == 210e-9
+    assert artifact["makespan_s"] == pytest.approx(208e-9)
 
 
 def test_research_processor_examples_are_heterogeneous_synthetic_devices() -> None:
@@ -57,6 +58,8 @@ def test_research_processor_examples_are_heterogeneous_synthetic_devices() -> No
     assert len(line_errors) > 1
     assert len(mesh_errors) > 1
     assert all(item.provenance and item.provenance.kind == "SYNTHETIC" for item in line_qubits)
+    assert line_qubits[0].error_for("h") == 0.0007
+    assert line_qubits[0].duration_for("h") == 8e-9
 
 
 def test_circuit_assess_runs_single_processor_vertical_workflow(tmp_path) -> None:
@@ -83,6 +86,8 @@ def test_circuit_assess_runs_single_processor_vertical_workflow(tmp_path) -> Non
     assert report["report_type"] == "processor_design_assessment"
     assert candidate["equivalence_verified"] is True
     assert candidate["swap_count"] == 1
+    assert candidate["makespan_s"] == pytest.approx(208e-9)
+    assert candidate["union_bound_gate_error_budget"] == pytest.approx(0.0387)
     assert candidate["compiled_operations"][0]["gate"] == "H"
     assert [item["gate"] for item in candidate["schedule"]] == ["H", "SWAP", "CNOT"]
     assert sum(candidate["noisy_counts"].values()) == 256
