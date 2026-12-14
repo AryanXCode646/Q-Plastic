@@ -11,7 +11,7 @@ Q-Plastic is a local CPU-based classical simulation and virtual processor archit
 - **Circuit compilation:** topology-aware SWAP routing, final logical-to-physical layout, declared-duration ASAP scheduling over qubits, couplers, and optional shared control groups, makespan reporting, and exhaustive computational-basis equivalence verification for small circuits.
 - **Noise:** configured depolarizing, amplitude damping, phase damping, thermal relaxation, and readout channels; device-derived per-qubit, per-edge, and optional per-gate Aer channels preserve heterogeneous values and report missing inputs.
 - **Calibration analysis:** validate JSON/YAML calibration exports and explicitly mapped CSV with unit conversion; preserve parameter-level source/acquisition/import details, compare timestamp-aware snapshots, and report completeness without imputing unknown values.
-- **Research workloads:** seeded QAOA MaxCut with exact classical enumeration for graphs up to 12 qubits, and VQE for a transverse-field Ising Hamiltonian with exact diagonalization up to 8 qubits.
+- **Research workloads:** seeded QAOA MaxCut and VQE for a transverse-field Ising Hamiltonian, both using the 8-qubit reference-backend limit.
 - **Architecture comparison:** compile, schedule, ideal-simulate, compare logical output distributions, run explicit parameter sensitivity sweeps, and export candidate processor reports for a common JSON circuit. Declared absolute gate-error bounds are propagated into conservative union-bound intervals; noisy state simulations use nominal values.
 - **Reproducibility:** configuration hashes, provenance-bearing JSON results, experiment replay, and resource preflight for existing execution paths.
 

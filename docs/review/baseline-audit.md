@@ -1,5 +1,7 @@
 # Q-Plastic Baseline Audit (Phase Zero)
 
+> Historical audit record. Its findings, scores, and command results describe the dated baseline below; they are not a current assessment of `main`.
+
 **Audit Date:** 2026-12-02  
 **Workspace:** `/home/aryan/ml_workspace/Q-Plastic`  
 **Starting Commit:** `95c117db39a508c4fcdbbcbc1a8d6054a3255128` (`feat: implement Q-Plastic VQP 0.1 two-qubit virtual quantum processor`)  

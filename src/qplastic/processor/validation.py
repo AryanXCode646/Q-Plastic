@@ -26,7 +26,9 @@ def _canonical_gate_name(name: str) -> str:
     return _CANON_ALIASES.get(up, up)
 
 
-def _coupling_allowed(op: GateOp, couplings: Sequence[Coupling]) -> bool:
+def _coupling_allowed(
+    op: GateOp, couplings: Sequence[Coupling], targets: Sequence[int] | None = None
+) -> bool:
     """Check whether a two-qubit operation respects the processor topology.
 
     For directed couplings ``[a, b]``, ``op.targets`` must be ``(a, b)``
@@ -35,7 +37,7 @@ def _coupling_allowed(op: GateOp, couplings: Sequence[Coupling]) -> bool:
     """
     if len(op.targets) != 2:
         return True
-    q0, q1 = op.targets
+    q0, q1 = op.targets if targets is None else targets
     gate_name = _canonical_gate_name(op.name)
     for c in couplings:
         a, b = c.qubits
@@ -154,9 +156,11 @@ def validate_circuit(
                 raise ValueError(
                     f"Two-qubit gate '{name}' is not allowed on processor '{cfg.name}'"
                 )
-            if not _coupling_allowed(op, couplings):
+            physical_targets = (layout[op.targets[0]], layout[op.targets[1]])
+            if not _coupling_allowed(op, couplings, physical_targets):
                 raise ValueError(
-                    f"Gate '{name}' on qubits {op.targets} violates processor '{cfg.name}' topology"
+                    f"Gate '{name}' on physical qubits {physical_targets} violates processor "
+                    f"'{cfg.name}' topology"
                 )
         else:
             raise ValueError(f"Unsupported gate arity ({len(op.targets)}) for '{name}'")

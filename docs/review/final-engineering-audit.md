@@ -1,5 +1,7 @@
 # Q-Plastic VQP 0.2 — Final Engineering Audit
 
+> Historical audit record. Its findings, scores, and command results describe the dated feature branch below; they are not a current assessment of `main`.
+
 **Audit Date:** 2026-12-02  
 **Workspace:** `/home/aryan/ml_workspace/Q-Plastic`  
 **Feature Branch:** `feat/vqp-0.2-processor-noise`  

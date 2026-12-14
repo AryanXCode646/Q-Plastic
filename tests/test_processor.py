@@ -321,6 +321,61 @@ def test_per_qubit_available_gate_allowlist_uses_physical_layout() -> None:
     assert validate_circuit(build_circuit([("H", (0,), ())], 1), cfg, physical_layout=(1,)) == 1
 
 
+def test_connectivity_validation_uses_physical_layout() -> None:
+    cfg = ProcessorConfig.load("configs/processors/research-line-3q.yaml")
+    with pytest.raises(ValueError, match=r"physical qubits \(0, 2\)"):
+        validate_circuit(
+            build_circuit([("CNOT", (0, 1), ())], 3),
+            cfg,
+            n_qubits=3,
+            physical_layout=(0, 2, 1),
+        )
+    assert (
+        validate_circuit(
+            build_circuit([("CNOT", (0, 2), ())], 3),
+            cfg,
+            n_qubits=3,
+            physical_layout=(0, 2, 1),
+        )
+        == 3
+    )
+
+
+def test_mapped_connectivity_preserves_directed_and_undirected_orientation() -> None:
+    base = ProcessorConfig.model_validate(
+        {
+            "schema_version": 1,
+            "processor": {
+                "name": "orientation",
+                "model_type": "constrained_logical",
+                "qubits": 2,
+                "topology": {
+                    "type": "custom",
+                    "couplings": [{"qubits": [0, 1], "directed": True, "gates": ["cx"]}],
+                },
+                "gate_set": {"single_qubit": ["h"], "two_qubit": ["cx"]},
+                "simulation": {"default_backend": "reference"},
+            },
+        }
+    )
+    layout = (1, 0)
+    assert (
+        validate_circuit(build_circuit([("CNOT", (1, 0), ())], 2), base, physical_layout=layout)
+        == 2
+    )
+    with pytest.raises(ValueError, match=r"physical qubits \(1, 0\)"):
+        validate_circuit(build_circuit([("CNOT", (0, 1), ())], 2), base, physical_layout=layout)
+    undirected_data = base.model_dump(mode="python")
+    undirected_data["processor"]["topology"]["couplings"][0]["directed"] = False
+    undirected = ProcessorConfig.model_validate(undirected_data)
+    assert (
+        validate_circuit(
+            build_circuit([("CNOT", (0, 1), ())], 2), undirected, physical_layout=layout
+        )
+        == 2
+    )
+
+
 def test_fully_connected_and_linear_topology_enforcement() -> None:
     lin_cfg = ProcessorConfig.load(REPO_ROOT / "configs" / "processors" / "linear-3q.yaml")
     # CNOT(0, 2) violates linear-3q topology

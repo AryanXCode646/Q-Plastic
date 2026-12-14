@@ -25,6 +25,7 @@ from __future__ import annotations
 import math
 import os
 import pathlib
+import sys
 from typing import Any, Dict, Literal, Optional, Tuple
 
 try:
@@ -130,7 +131,7 @@ def _cgroup_memory_info(
                 limit = -1
             if limit > 0:
                 usage = _read_int_file(v2_cur)
-                remaining = max(0, limit - (usage or 0))
+                remaining = max(0, limit - usage) if usage is not None else None
                 return ("v2", limit, usage, remaining)
             # Malformed (e.g. non-integer or negative) -> treat as unavailable
             return ("v2", None, _read_int_file(v2_cur), None)
@@ -144,7 +145,7 @@ def _cgroup_memory_info(
             return ("v1", None, usage, None)
         if v1_limit_val >= _CGROUP_V1_UNLIMITED_THRESHOLD:
             return ("v1", None, usage, None)
-        remaining = max(0, v1_limit_val - (usage or 0))
+        remaining = max(0, v1_limit_val - usage) if usage is not None else None
         return ("v1", v1_limit_val, usage, remaining)
 
     return (None, None, None, None)
@@ -153,7 +154,11 @@ def _cgroup_memory_info(
 def _available_ram_bytes() -> Optional[int]:
     """Return effective available RAM in bytes (respecting cgroups), or ``None`` if unavailable."""
     host_avail = _host_available_ram_bytes()
-    _, _, _, cgroup_avail = _cgroup_memory_info()
+    cg_version, cg_limit, cg_usage, cgroup_avail = _cgroup_memory_info()
+    if cg_version is not None and cg_limit is not None and cg_usage is None:
+        # A finite container cap is active but usage is unreadable. Fail closed
+        # instead of treating the full limit as free or falling back to host RAM.
+        return 0
     if host_avail is not None and cgroup_avail is not None:
         return min(host_avail, cgroup_avail)
     if host_avail is not None:
@@ -196,11 +201,19 @@ def get_memory_diagnostics() -> Dict[str, Any]:
         "cgroup_usage_bytes": cg_usage,
         "cgroup_available_bytes": cg_avail,
         "effective_available_bytes": effective,
-        "measurement_status": "available" if effective is not None else "unavailable",
+        "measurement_status": (
+            "unavailable"
+            if cg_ver is not None and cg_limit is not None and cg_usage is None
+            else "available"
+            if effective is not None
+            else "unavailable"
+        ),
         "fallback_budget_bytes": fallback_budget,
         "fallback_active": fallback_active,
         "fallback_policy_note": (
-            "Conservative policy budget applied when measured memory is unavailable; "
+            "A finite cgroup cap has unreadable usage; checks fail closed at zero available bytes."
+            if cg_ver is not None and cg_limit is not None and cg_usage is None
+            else "Conservative policy budget applied when measured memory is unavailable; "
             "not actual measured free RAM."
         ),
         "process_rss_bytes": rss,
@@ -223,12 +236,17 @@ def estimate_memory(
         raise ValueError("n_qubits must be an integer >= 1")
     if precision not in ("complex64", "complex128"):
         raise ValueError(f"Unsupported precision {precision!r}")
+    if method not in ("statevector", "density"):
+        raise ValueError(f"Unsupported method {method}")
     bytes_per_amp = 8 if precision == "complex64" else 16
-    if method == "statevector":
-        return bytes_per_amp * (2**n_qubits)
-    if method == "density":
-        return bytes_per_amp * (4**n_qubits)
-    raise ValueError(f"Unsupported method {method}")
+    exponent = n_qubits if method == "statevector" else 2 * n_qubits
+    max_exponent = (sys.maxsize // bytes_per_amp).bit_length() - 1
+    if exponent > max_exponent:
+        raise MemoryError(
+            f"Estimated {method} allocation for {n_qubits} qubits exceeds the platform "
+            "addressable-size limit"
+        )
+    return bytes_per_amp * (1 << exponent)
 
 
 def estimate_total_footprint(
@@ -246,6 +264,10 @@ def estimate_total_footprint(
     ):
         raise ValueError("workspace_multiplier must be a finite positive number")
     raw = estimate_memory(n_qubits, method=method, precision=precision)
+    if workspace_multiplier > sys.maxsize / raw:
+        raise MemoryError(
+            "Estimated simulation workspace exceeds the platform addressable-size limit"
+        )
     return int(raw * workspace_multiplier)
 
 
@@ -256,6 +278,8 @@ def _enforce_budget(
     safety_factor: float,
     avail: Optional[int],
 ) -> None:
+    if required_bytes > sys.maxsize:
+        raise MemoryError(f"Requested {label} exceeds the platform addressable-size limit")
     if avail is not None:
         if required_bytes > safety_factor * avail:
             raise MemoryError(
@@ -329,7 +353,10 @@ def check_array_allocation(
         or workspace_multiplier <= 0.0
     ):
         raise ValueError("workspace_multiplier must be a finite positive number")
-    required = int(n_bytes * workspace_multiplier)
+    if n_bytes > sys.maxsize or (n_bytes > 0 and workspace_multiplier > sys.maxsize / n_bytes):
+        required = sys.maxsize + 1
+    else:
+        required = int(n_bytes * workspace_multiplier)
     avail = _available_ram_bytes()
     _enforce_budget(
         required,

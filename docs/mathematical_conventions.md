@@ -23,7 +23,8 @@ Two-qubit gates (`CNOT`, `CZ`, `SWAP`) are $4 \times 4$ matrices in local subsys
 
 ## Expectation Values & Density Matrices
 
-- `expectation_value(state, operator, atol=1e-9)` computes $\langle\psi|O|\psi\rangle$ and requires a normalized 1D `state`, finite arrays, and a Hermitian `operator` ($\|O - O^\dagger\|_\infty \le \text{atol}$).
+- State comparison and operator Hermiticity use elementwise **absolute** tolerances with relative tolerance zero. Global-phase equality allows a machine-precision roundoff allowance proportional to vector length so equivalent floating-point phase rotations are not rejected. An `atol` of zero therefore still allows only machine-roundoff-scale discrepancy, never a general relative error allowance.
+- `expectation_value(state, operator, atol=1e-9)` computes $\langle\psi|O|\psi\rangle$ and requires a normalized 1D `state`, finite arrays, and a Hermitian `operator` ($\max |O - O^\dagger| \le \text{atol}$). Normalization uses the requested `atol` with only a dimension-scaled machine-epsilon allowance for arithmetic roundoff. The imaginary expectation check adds a separate machine-roundoff allowance scaled by operator magnitude; it does not relax the Hermiticity check.
 - `validate_density_matrix(rho, tol=1e-8)` verifies:
   1. Shape $(2^n, 2^n)$ with finite entries.
   2. Trace normalization: $|\operatorname{Tr}(\rho) - 1| \le \text{tol}$.

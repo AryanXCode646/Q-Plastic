@@ -4,6 +4,7 @@ import pytest
 from qiskit_aer.noise import NoiseModel
 
 from qplastic.backends.aer_backend import execute_circuit, execute_noisy_circuit
+from qplastic.core import resource_limits
 from qplastic.core.resource_limits import check_memory, estimate_memory
 from qplastic.quantum.circuits import build_circuit
 from qplastic.quantum.states import basis_state, zero_state
@@ -24,6 +25,31 @@ def test_check_memory_allows_small_and_rejects_oversized() -> None:
     # 25 qubits density matrix requires 16 * 4^25 bytes -> must be rejected
     with pytest.raises(MemoryError):
         check_memory(25, method="density")
+
+
+def test_extreme_dimensions_are_rejected_without_huge_integer_exponents() -> None:
+    with pytest.raises(MemoryError, match="addressable-size limit"):
+        estimate_memory(10**100, method="statevector")
+    with pytest.raises(MemoryError, match="addressable-size limit"):
+        resource_limits.check_array_allocation(10**1000, label="malformed huge request")
+
+
+def test_finite_cgroup_limit_with_unreadable_usage_fails_closed(tmp_path, monkeypatch) -> None:
+    (tmp_path / "memory.max").write_text("1048576", encoding="utf-8")
+    version, limit, usage, available = resource_limits._cgroup_memory_info(
+        cgroup_v2_dir=tmp_path,
+        cgroup_v1_dir=tmp_path / "missing-v1",
+    )
+    assert (version, limit, usage, available) == ("v2", 1048576, None, None)
+    monkeypatch.setattr(resource_limits, "_host_available_ram_bytes", lambda: 10**9)
+    monkeypatch.setattr(
+        resource_limits,
+        "_cgroup_memory_info",
+        lambda **kwargs: ("v2", 1048576, None, None),
+    )
+    assert resource_limits._available_ram_bytes() == 0
+    with pytest.raises(MemoryError):
+        check_memory(1, method="statevector")
 
 
 def test_low_level_apis_enforce_memory_preflight() -> None:

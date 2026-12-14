@@ -28,3 +28,5 @@ Memory preflight runs **before** expensive dtype conversions or large allocation
 - `validate_density_matrix` (`noise/validation.py`, inspecting shape/dtype and estimating conversion + Hermiticity + `eigvalsh` + purity workspace before conversion)
 - `GateOp.matrix` (`circuits.py`, guarded as `density` since it allocates $2^n \times 2^n$)
 - `run_experiment` and `run_circuit_spec` (`runner.py`)
+
+Public state utilities (`normalize`, `is_normalized`, `state_equal`, `probability_distribution`, and `expectation_value`) inspect array shape/dtype and preflight complex-conversion and derived workspaces before converting non-`complex128` NumPy arrays. `purity` delegates the raw input to density-matrix validation so conversion remains behind its preflight. The estimates include workspace heuristics and do not predict exact peak RSS. If a finite cgroup memory cap is present but its current usage cannot be read, resource checks fail closed rather than treating the full cap as free memory. Dimension requests whose byte count exceeds the platform addressable-size limit are rejected before exponentiation or allocation.

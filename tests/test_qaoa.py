@@ -23,6 +23,10 @@ def test_qaoa_rejects_invalid_graphs() -> None:
         run_qaoa_maxcut(2, [(0, 2)])
     with pytest.raises(ValueError, match="shots must be a positive integer"):
         run_qaoa_maxcut(2, [(0, 1)], shots=0)
+    with pytest.raises(ValueError, match="seed must be a non-negative integer"):
+        run_qaoa_maxcut(2, [(0, 1)], seed=True)
+    with pytest.raises(ValueError, match="between 1 and 8 qubits"):
+        maxcut_circuit(9, [(0, 1)], [0.2], [0.3])
 
 
 def test_qaoa_shot_mode_is_seeded_and_reports_sampling_error(tmp_path) -> None:

@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -364,3 +365,78 @@ def test_csv_calibration_uses_explicit_column_mapping_and_converts_units(tmp_pat
     assert isinstance(provenance_counts, dict)
     assert provenance_counts["MEASURED"] == 8
     assert provenance_counts["SYNTHETIC"] == 1
+
+
+@pytest.mark.parametrize(
+    ("entity", "identifier", "parameter", "value", "unit", "timestamp", "uncertainty"),
+    [
+        ("qubit", "q0", "t1_s", "30", "fortnight", "2026-04-03T12:00:00Z", ""),
+        ("qubit", "q0", "t1_s", "nan", "us", "2026-04-03T12:00:00Z", ""),
+        ("qubit", "q0", "t1_s", "30", "us", "2026-04-03T12:00:00Z", "-1"),
+        ("qubit", "q0", "t1_s", "30", "us", "not-a-time", ""),
+        ("qubit", "missing", "t1_s", "30", "us", "2026-04-03T12:00:00Z", ""),
+        ("coupler", "0,2", "gate_error", "2", "%", "2026-04-03T12:00:00Z", ""),
+    ],
+)
+def test_csv_calibration_rejects_malformed_measurements(
+    tmp_path,
+    entity: str,
+    identifier: str,
+    parameter: str,
+    value: str,
+    unit: str,
+    timestamp: str,
+    uncertainty: str,
+) -> None:
+    mapping = {
+        "entity": "kind",
+        "identifier": "key",
+        "parameter": "metric",
+        "value": "amount",
+        "unit": "units",
+        "source": "origin",
+        "acquired_at": "collected",
+        "provenance": "trust",
+        "uncertainty": "bound",
+    }
+    header = "kind,key,metric,amount,units,origin,collected,trust,bound\n"
+    row = (
+        f"{entity},{identifier},{parameter},{value},{unit},lab,{timestamp},MEASURED,{uncertainty}\n"
+    )
+    csv_path = tmp_path / "invalid-calibration.csv"
+    csv_path.write_text(header + row, encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_calibration(
+            csv_path,
+            processor_base=Path(__file__).resolve().parents[1]
+            / "configs/processors/research-line-3q.yaml",
+            dataset_id="invalid-fixture",
+            field_map=mapping,
+        )
+
+
+def test_csv_calibration_rejects_duplicate_measurement_rows(tmp_path) -> None:
+    csv_path = tmp_path / "duplicate-calibration.csv"
+    row = "qubit,q0,t1_s,30,us,lab,2026-04-03T12:00:00Z,MEASURED\n"
+    csv_path.write_text(
+        "kind,key,metric,amount,units,origin,collected,trust\n" + row + row,
+        encoding="utf-8",
+    )
+    mapping = {
+        "entity": "kind",
+        "identifier": "key",
+        "parameter": "metric",
+        "value": "amount",
+        "unit": "units",
+        "source": "origin",
+        "acquired_at": "collected",
+        "provenance": "trust",
+    }
+    with pytest.raises(ValueError, match="conflicting duplicate"):
+        load_calibration(
+            csv_path,
+            processor_base=Path(__file__).resolve().parents[1]
+            / "configs/processors/research-line-3q.yaml",
+            dataset_id="duplicate-fixture",
+            field_map=mapping,
+        )

@@ -250,3 +250,113 @@ def test_equivalence_rejects_leakage_on_unused_physical_qubit() -> None:
         routing_strategy="test",
     )
     assert not verify_compilation_equivalence([], result, n_qubits=1)
+
+
+def test_compiler_handles_nonidentity_layout_and_deterministic_multi_swap_route() -> None:
+    cfg = ProcessorConfig.model_validate(
+        {
+            "schema_version": 1,
+            "processor": {
+                "name": "line4-routing",
+                "model_type": "constrained_logical",
+                "qubits": 4,
+                "qubit_properties": [
+                    {
+                        "qubit": q,
+                        "single_qubit_duration_s": 1e-9,
+                        "provenance": {"kind": "SYNTHETIC"},
+                    }
+                    for q in range(4)
+                ],
+                "topology": {
+                    "type": "custom",
+                    "couplings": [
+                        {
+                            "qubits": [q, q + 1],
+                            "directed": False,
+                            "gates": ["cx", "swap"],
+                            "properties": {
+                                "duration_s": 10e-9,
+                                "provenance": {"kind": "SYNTHETIC"},
+                            },
+                        }
+                        for q in range(3)
+                    ],
+                },
+                "gate_set": {"single_qubit": ["h"], "two_qubit": ["cx", "swap"]},
+                "simulation": {"default_backend": "reference"},
+            },
+        }
+    )
+    remote = build_circuit([("CNOT", (0, 3), ())], 4)
+    compiled = compile_and_schedule(remote, cfg, n_qubits=4)
+    repeated = compile_and_schedule(remote, cfg, n_qubits=4)
+    assert compiled.swap_count == 2
+    assert [(op.name, op.targets) for op in compiled.operations] == [
+        (op.name, op.targets) for op in repeated.operations
+    ]
+    assert compiled.logical_to_physical == (2, 0, 1, 3)
+    assert [op.targets for op in compiled.operations] == [(0, 1), (1, 2), (2, 3)]
+    assert compiled.compiled_gate_count == 3
+    assert compiled.makespan_s == pytest.approx(30e-9)
+    assert verify_compilation_equivalence(remote, compiled, n_qubits=4)
+
+    nonidentity = compile_and_schedule(
+        build_circuit([("CNOT", (0, 1), ())], 4),
+        cfg,
+        n_qubits=4,
+        initial_layout=(3, 2, 1, 0),
+    )
+    assert nonidentity.initial_layout == (3, 2, 1, 0)
+    assert nonidentity.swap_count == 0
+    assert verify_compilation_equivalence(
+        build_circuit([("CNOT", (0, 1), ())], 4), nonidentity, n_qubits=4
+    )
+
+
+def test_compiler_rejects_disconnected_routing_topology() -> None:
+    cfg = ProcessorConfig.model_validate(
+        {
+            "schema_version": 1,
+            "processor": {
+                "name": "disconnected",
+                "model_type": "constrained_logical",
+                "qubits": 4,
+                "qubit_properties": [
+                    {
+                        "qubit": q,
+                        "single_qubit_duration_s": 1e-9,
+                        "provenance": {"kind": "SYNTHETIC"},
+                    }
+                    for q in range(4)
+                ],
+                "topology": {
+                    "type": "custom",
+                    "couplings": [
+                        {
+                            "qubits": [0, 1],
+                            "directed": False,
+                            "gates": ["cx", "swap"],
+                            "properties": {
+                                "duration_s": 10e-9,
+                                "provenance": {"kind": "SYNTHETIC"},
+                            },
+                        },
+                        {
+                            "qubits": [2, 3],
+                            "directed": False,
+                            "gates": ["cx", "swap"],
+                            "properties": {
+                                "duration_s": 10e-9,
+                                "provenance": {"kind": "SYNTHETIC"},
+                            },
+                        },
+                    ],
+                },
+                "gate_set": {"single_qubit": ["h"], "two_qubit": ["cx", "swap"]},
+                "simulation": {"default_backend": "reference"},
+            },
+        }
+    )
+    with pytest.raises(ValueError, match="No undirected routing path"):
+        compile_and_schedule(build_circuit([("CNOT", (0, 3), ())], 4), cfg, n_qubits=4)

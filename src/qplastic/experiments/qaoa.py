@@ -12,6 +12,7 @@ from scipy.optimize import minimize
 
 from ..backends.reference_backend import MAX_REFERENCE_QUBITS, execute_reference
 from ..core.json_io import atomic_write_json
+from ..core.resource_limits import check_array_allocation, check_memory
 from ..quantum.circuits import GateOp, build_circuit
 from ..quantum.states import probability_distribution
 
@@ -24,13 +25,22 @@ def maxcut_circuit(
     Uses U_C(gamma)=exp(-i gamma (I-ZZ)/2), decomposed up to global phase as
     CNOT-RZ(-gamma)-CNOT, and U_B(beta)=product RX(2 beta).
     """
+    if isinstance(n_qubits, bool) or not isinstance(n_qubits, int) or not 1 <= n_qubits <= 8:
+        raise ValueError("QAOA reference circuit supports between 1 and 8 qubits")
     if len(gammas) != len(betas) or not gammas:
         raise ValueError("gammas and betas must have the same positive length")
+    graph = _normalize_graph(n_qubits, edges)
+    operation_count = n_qubits + len(gammas) * (3 * len(graph) + n_qubits)
+    check_array_allocation(
+        operation_count * 512,
+        label="QAOA circuit construction",
+        workspace_multiplier=1.0,
+    )
     seq: list[tuple[str, tuple[int, ...], tuple[float, ...]]] = [
         ("H", (q,), ()) for q in range(n_qubits)
     ]
     for gamma, beta in zip(gammas, betas):
-        for a, b in edges:
+        for a, b in graph:
             seq.extend(
                 [
                     ("CNOT", (a, b), ()),
@@ -85,12 +95,21 @@ def run_qaoa_maxcut(
     graph = _normalize_graph(n_qubits, edges)
     if n_qubits > MAX_REFERENCE_QUBITS:
         raise ValueError(f"Reference QAOA backend supports at most {MAX_REFERENCE_QUBITS} qubits")
+    check_memory(n_qubits, method="statevector")
     if isinstance(p, bool) or not isinstance(p, int) or p < 1:
         raise ValueError("p must be a positive integer")
     if isinstance(maxiter, bool) or not isinstance(maxiter, int) or maxiter < 1:
         raise ValueError("maxiter must be a positive integer")
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError("seed must be a non-negative integer")
     if shots is not None and (isinstance(shots, bool) or not isinstance(shots, int) or shots < 1):
         raise ValueError("shots must be a positive integer when supplied")
+    parameter_dimension = 2 * p
+    check_array_allocation(
+        parameter_dimension**2 * 128 + parameter_dimension * maxiter * 16,
+        label="QAOA optimizer workspace",
+        workspace_multiplier=1.0,
+    )
 
     rng = np.random.default_rng(seed)
 
@@ -127,10 +146,11 @@ def run_qaoa_maxcut(
         n_qubits,
     )
     probabilities = probability_distribution(state)
+    probability_threshold = 1e-12
     best_sampled = max(
         _cut_value(format(index, f"0{n_qubits}b"), graph)
         for index, probability in enumerate(probabilities)
-        if probability > 1e-12
+        if probability > probability_threshold
     )
     record: Dict[str, Any] = {
         "schema_version": 1,
@@ -156,6 +176,7 @@ def run_qaoa_maxcut(
         "expected_cut_standard_error": final_standard_error,
         "exact_classical_maxcut": int(exact),
         "best_nonzero_probability_cut": int(best_sampled),
+        "best_cut_probability_threshold": probability_threshold,
         "approximation_ratio": final_expectation / exact if exact else None,
         "exact_statevector_approximation_ratio": (
             evaluate(np.asarray(optimized.x), sample=False)[0] / exact if exact else None

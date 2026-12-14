@@ -165,3 +165,35 @@ def test_processor_compare_calibration_cli_exports_snapshot_differences(tmp_path
         if item["parameter"] == "qubit[0].single_qubit_error"
     )
     assert changed["absolute_difference"] == pytest.approx(0.002)
+
+
+@pytest.mark.parametrize(
+    ("command", "expected_workload", "arguments"),
+    [
+        (
+            "qaoa-maxcut",
+            "qaoa_maxcut",
+            ["--qubits", "2", "--edge", "0,1", "--maxiter", "4"],
+        ),
+        (
+            "vqe-ising",
+            "vqe_transverse_field_ising",
+            ["--qubits", "2", "--edge", "0,1", "--layers", "1", "--maxiter", "6"],
+        ),
+    ],
+)
+def test_research_workload_cli_exports_seeded_json(
+    tmp_path, command: str, expected_workload: str, arguments: list[str]
+) -> None:
+    output_dir = tmp_path / command
+    result = runner.invoke(
+        app,
+        ["workload", command, *arguments, "--seed", "17", "--output-dir", str(output_dir)],
+    )
+    assert result.exit_code == 0, result.output
+    record = json.loads(result.stdout)
+    assert record["workload"] == expected_workload
+    assert record["seed"] == 17
+    artifact = Path(record["artifact_path"])
+    assert artifact.is_file()
+    assert json.loads(artifact.read_text(encoding="utf-8"))["workload"] == expected_workload

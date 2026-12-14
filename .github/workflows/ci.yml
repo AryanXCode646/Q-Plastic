@@ -58,7 +58,7 @@ jobs:
       - name: Run test suite (pytest)
         run: |
           mkdir -p test-results
-          uv run pytest -v --cov=qplastic \
+          uv run pytest -v --cov=qplastic --cov-fail-under=85 \
             --cov-report=term-missing \
             --cov-report="xml:test-results/coverage-${{ matrix.python-version }}.xml" \
             --junitxml="test-results/junit-${{ matrix.python-version }}.xml"
