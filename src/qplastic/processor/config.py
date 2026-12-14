@@ -29,6 +29,70 @@ SUPPORTED_MODEL_TYPES: Tuple[str, ...] = (
     "noisy_logical",
 )
 ProcessorModelType = Literal["ideal_logical", "constrained_logical", "noisy_logical"]
+ProvenanceKind = Literal["ASSUMED", "SYNTHETIC", "IMPORTED_CALIBRATION", "MEASURED"]
+
+
+class ParameterProvenance(BaseModel):
+    """Traceable source information for a quantitative device parameter."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: ProvenanceKind
+    source: Optional[str] = None
+    acquired_at: Optional[str] = None
+    imported_at: Optional[str] = None
+    original_unit: Optional[str] = None
+    uncertainty: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    notes: Optional[str] = None
+
+    @model_validator(mode="after")
+    def measured_requires_source(self) -> "ParameterProvenance":
+        if self.kind == "MEASURED" and not (self.source and self.acquired_at):
+            raise ValueError("MEASURED provenance requires source and acquired_at")
+        return self
+
+
+class QubitProperties(BaseModel):
+    """Optional heterogeneous qubit characteristics; times are SI seconds, frequency Hz."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    qubit: StrictInt = Field(ge=0)
+    t1_s: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    t2_s: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    readout_p01: Optional[float] = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    readout_p10: Optional[float] = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    single_qubit_error: Optional[float] = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    single_qubit_duration_s: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    frequency_hz: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    available_gates: Tuple[str, ...] = ()
+    provenance: Optional[ParameterProvenance] = None
+    metadata: Dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("available_gates")
+    @classmethod
+    def validate_available_gates(cls, gates: Tuple[str, ...]) -> Tuple[str, ...]:
+        result = tuple(_canon_single(g) for g in gates)
+        if len(result) != len(set(result)):
+            raise ValueError("available_gates cannot contain duplicates")
+        return result
+
+    @model_validator(mode="after")
+    def physical_coherence_bound(self) -> "QubitProperties":
+        if self.t1_s is not None and self.t2_s is not None and self.t2_s > 2 * self.t1_s:
+            raise ValueError("T2 must satisfy T2 <= 2 * T1")
+        return self
+
+
+class CouplerProperties(BaseModel):
+    """Optional edge calibration distinct from mere graph connectivity."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    gate_error: Optional[float] = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    duration_s: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    provenance: Optional[ParameterProvenance] = None
+    metadata: Dict[str, str] = Field(default_factory=dict)
 
 VALID_SINGLE_QUBIT_GATES: Set[str] = {"I", "X", "Y", "Z", "H", "S", "T", "RX", "RY", "RZ"}
 VALID_TWO_QUBIT_GATES: Set[str] = {"CNOT", "CZ", "SWAP"}
@@ -74,6 +138,7 @@ class Coupling(BaseModel):
     qubits: Tuple[StrictInt, StrictInt]
     directed: StrictBool = False
     gates: Tuple[str, ...] = ()
+    properties: Optional[CouplerProperties] = None
 
     @field_validator("qubits", mode="before")
     @classmethod
@@ -177,6 +242,7 @@ class ProcessorBody(BaseModel):
     model_type: ProcessorModelType
     qubits: StrictInt = Field(..., ge=1)
     qubit_ids: Optional[Tuple[str, ...]] = None
+    qubit_properties: Tuple[QubitProperties, ...] = ()
     topology: Topology
     gate_set: GateSet
     simulation: SimulationConfig
@@ -199,6 +265,12 @@ class ProcessorBody(BaseModel):
                 not qid.strip() for qid in self.qubit_ids
             ):
                 raise ValueError("qubit_ids must be unique non-empty strings")
+
+        property_ids = [item.qubit for item in self.qubit_properties]
+        if len(property_ids) != len(set(property_ids)):
+            raise ValueError("qubit_properties must contain at most one entry per qubit")
+        if any(q >= self.qubits for q in property_ids):
+            raise ValueError("qubit_properties contains an out-of-range qubit identifier")
 
         if self.topology.couplings is not None:
             allowed_two = set(self.gate_set.two_qubit)

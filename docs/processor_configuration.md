@@ -9,6 +9,8 @@ Q-Plastic virtual processors are defined by versioned YAML files (`schema_versio
 - `processor.model_type`: Supported processor model type (`ideal_logical`, `constrained_logical`, or `noisy_logical`).
 - `processor.qubits`: Strict integer $\ge 1$ (booleans rejected).
 - `processor.qubit_ids` *(optional)*: List of unique non-empty strings of length `qubits`.
+- `processor.qubit_properties` *(optional)*: Sparse per-qubit records keyed by integer `qubit`. `t1_s`, `t2_s`, and `single_qubit_duration_s` use seconds; `frequency_hz` uses hertz. Readout values are assignment errors (`p01` means reporting 1 for prepared 0; `p10` means reporting 0 for prepared 1). Missing values stay unknown. `t2_s` must not exceed `2 * t1_s` when both are present.
+- Qubit and coupler `provenance` can be `ASSUMED`, `SYNTHETIC`, `IMPORTED_CALIBRATION`, or `MEASURED`. `MEASURED` requires a traceable `source` and `acquired_at`; a label alone cannot establish measurement evidence. `original_unit`, `imported_at`, `uncertainty`, and `notes` preserve context when available.
 - `processor.topology`:
   - `type`: `line`, `ring`, `fully_connected`, or `custom`.
   - `couplings`: Required for `custom` (forbidden for generated topologies). Each coupling has `qubits: [a, b]` (distinct, in range), `directed: bool`, and `gates: [...]` (unique subset of `gate_set.two_qubit`). Duplicate couplings and self-connections are rejected.
@@ -28,6 +30,31 @@ Q-Plastic virtual processors are defined by versioned YAML files (`schema_versio
 - `ring`: `line` for $n=1$ (0 edges) or $n=2$ (1 undirected edge $(0, 1)$), plus wrap-around edge $(n-1, 0)$ for $n \ge 3$.
 - `fully_connected`: Undirected edges $(i, j)$ for all $0 \le i < j < n$.
 - `custom`: Explicit directed or undirected edges with per-edge gate lists.
+- A coupling's optional `properties` carries gate error and duration in SI seconds. Connectivity alone does not imply calibrated quality; omitted edge properties remain unknown.
+
+Example sparse characterization fields:
+
+```yaml
+processor:
+  qubit_properties:
+    - qubit: 0
+      t1_s: 0.00003
+      t2_s: 0.00002
+      readout_p01: 0.02
+      provenance: {kind: ASSUMED, notes: illustrative values}
+  topology:
+    type: custom
+    couplings:
+      - qubits: [0, 1]
+        directed: false
+        gates: [cx]
+        properties:
+          gate_error: 0.01
+          duration_s: 0.0000002
+          provenance: {kind: SYNTHETIC}
+```
+
+These fields describe a virtual device configuration. They do not claim physical measurements unless backed by traceable measurement provenance.
 
 Circuits are validated against $1 \le n_{\text{circuit}} \le n_{\text{processor}}$ and $0 \le q < n_{\text{circuit}}$ without silent gate reversal or automatic SWAP routing: a directed `CNOT` on `[0, 1]` rejects `CNOT(1, 0)`.
 

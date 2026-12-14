@@ -30,6 +30,63 @@ def test_load_example_processor_configs() -> None:
         assert len(cfg.hash()) == 64
 
 
+def test_heterogeneous_device_parameters_are_optional_and_validated() -> None:
+    cfg = ProcessorConfig.model_validate(
+        {
+            "schema_version": 1,
+            "processor": {
+                "name": "heterogeneous",
+                "model_type": "noisy_logical",
+                "qubits": 2,
+                "qubit_properties": [
+                    {
+                        "qubit": 0,
+                        "t1_s": 30e-6,
+                        "t2_s": 20e-6,
+                        "readout_p01": 0.02,
+                        "single_qubit_duration_s": 25e-9,
+                        "available_gates": ["h", "x"],
+                        "provenance": {"kind": "ASSUMED", "notes": "example only"},
+                    },
+                    {"qubit": 1, "frequency_hz": 5.1e9},
+                ],
+                "topology": {
+                    "type": "custom",
+                    "couplings": [
+                        {
+                            "qubits": [0, 1],
+                            "directed": False,
+                            "gates": ["cx"],
+                            "properties": {
+                                "gate_error": 0.012,
+                                "duration_s": 220e-9,
+                                "provenance": {"kind": "SYNTHETIC"},
+                            },
+                        }
+                    ],
+                },
+                "gate_set": {"single_qubit": ["h", "x"], "two_qubit": ["cx"]},
+                "simulation": {"default_backend": "reference"},
+            },
+        }
+    )
+    assert cfg.processor.qubit_properties[0].t1_s == 30e-6
+    assert cfg.processor.qubit_properties[1].t1_s is None
+    assert cfg.topology.couplings[0].properties.gate_error == 0.012
+
+    invalid = cfg.to_dict()
+    invalid["processor"]["qubit_properties"][0]["t2_s"] = 61e-6
+    with pytest.raises(ValidationError, match="T2 must satisfy"):
+        ProcessorConfig.model_validate(invalid)
+
+    invalid = cfg.to_dict()
+    invalid["processor"]["qubit_properties"][0]["provenance"] = {
+        "kind": "MEASURED"
+    }
+    with pytest.raises(ValidationError, match="MEASURED provenance"):
+        ProcessorConfig.model_validate(invalid)
+
+
 def test_processor_schema_validation_rejects_invalid_configs(tmp_path: pathlib.Path) -> None:
     def _write_and_load(content: str) -> ProcessorConfig:
         p = tmp_path / "bad.yaml"
