@@ -114,11 +114,12 @@ def _neighbors(q: int, edges: Sequence[Coupling]) -> List[int]:
     result: set[int] = set()
     for edge in edges:
         a, b = edge.qubits
-        if not edge.directed:
-            if q == a:
-                result.add(b)
-            elif q == b:
-                result.add(a)
+        if "SWAP" not in edge.gates:
+            continue
+        if q == a:
+            result.add(b)
+        elif q == b:
+            result.add(a)
     return sorted(result)
 
 
@@ -189,10 +190,38 @@ def compile_and_schedule(
             if "SWAP" not in cfg.gate_set.two_qubit:
                 raise ValueError("Routing requires SWAP in processor.gate_set.two_qubit")
             path = _shortest_path(a, b, edges)
-            for left, right in zip(path[:-2], path[1:-1]):
-                if _edge_for(left, right, "SWAP", edges) is None:
+            move_first = list(zip(path[:-2], path[1:-1]))
+            move_second = [(path[i - 1], path[i]) for i in range(len(path) - 1, 1, -1)]
+            candidates = []
+            for moves in (move_first, move_second):
+                candidate_layout = layout.copy()
+                for left, right in moves:
+                    i, j = candidate_layout.index(left), candidate_layout.index(right)
+                    candidate_layout[i], candidate_layout[j] = right, left
+                if (
+                    _edge_for(
+                        candidate_layout[logical_a], candidate_layout[logical_b], op.name, edges
+                    )
+                    is not None
+                ):
+                    candidates.append((len(moves), tuple(moves)))
+            if not candidates:
+                raise ValueError(
+                    f"No SWAP routing direction yields a supported {op.name} edge for {(a, b)}"
+                )
+            chosen_moves = min(candidates)[1]
+            for left, right in chosen_moves:
+                swap_edge = next(
+                    (
+                        edge
+                        for edge in edges
+                        if "SWAP" in edge.gates and set(edge.qubits) == {left, right}
+                    ),
+                    None,
+                )
+                if swap_edge is None:
                     raise ValueError(f"Routing path edge {(left, right)} does not support SWAP")
-                physical.append(build_circuit([("SWAP", (left, right), ())], cfg.qubits)[0])
+                physical.append(build_circuit([("SWAP", swap_edge.qubits, ())], cfg.qubits)[0])
                 logical_left = layout.index(left)
                 logical_right = layout.index(right)
                 layout[logical_left], layout[logical_right] = right, left
