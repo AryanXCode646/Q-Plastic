@@ -43,6 +43,7 @@ def test_processor_inspect_and_circuit_compile_export(tmp_path) -> None:
     assert artifact["original_depth"] == 2
     assert artifact["compiled_depth"] == 3
     assert artifact["makespan_s"] == pytest.approx(208e-9)
+    assert all("control_group" in item for item in artifact["schedule"])
 
 
 def test_research_processor_examples_are_heterogeneous_synthetic_devices() -> None:
@@ -90,4 +91,5 @@ def test_circuit_assess_runs_single_processor_vertical_workflow(tmp_path) -> Non
     assert candidate["union_bound_gate_error_budget"] == pytest.approx(0.0387)
     assert candidate["compiled_operations"][0]["gate"] == "H"
     assert [item["gate"] for item in candidate["schedule"]] == ["H", "SWAP", "CNOT"]
+    assert all("control_group" in item for item in candidate["schedule"])
     assert sum(candidate["noisy_counts"].values()) == 256

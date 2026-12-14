@@ -106,6 +106,40 @@ def test_calibration_json_is_supported(tmp_path) -> None:
     assert config.name == "calibrated-line"
 
 
+def test_control_group_calibration_import_does_not_require_measurement_provenance(tmp_path) -> None:
+    document = {
+        "schema_version": 1,
+        "dataset_id": "resource-metadata",
+        "processor": {
+            "name": "resource-only",
+            "model_type": "constrained_logical",
+            "qubits": 1,
+            "qubit_properties": [
+                {
+                    "qubit": 0,
+                    "gate_calibrations": [
+                        {
+                            "gate": "h",
+                            "control_group": "drive-a",
+                            "provenance": {"kind": "ASSUMED", "notes": "control metadata"},
+                        }
+                    ],
+                }
+            ],
+            "topology": {"type": "line"},
+            "gate_set": {"single_qubit": ["h"], "two_qubit": []},
+            "simulation": {"default_backend": "reference"},
+        },
+    }
+    path = tmp_path / "resource.yaml"
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    config = load_calibration(path)
+    calibration = config.processor.qubit_properties[0].gate_calibrations[0]
+    assert calibration.control_group == "drive-a"
+    assert calibration.provenance is not None
+    assert calibration.provenance.kind == "ASSUMED"
+
+
 def test_csv_calibration_uses_explicit_column_mapping_and_converts_units(tmp_path) -> None:
     base = ProcessorConfig.model_validate(
         {

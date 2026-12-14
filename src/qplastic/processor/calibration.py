@@ -89,7 +89,7 @@ def _stamp_import(
 
     qubits = []
     for item in body["qubit_properties"]:
-        if any(
+        has_generic_quantitative = any(
             item[field] is not None
             for field in (
                 "t1_s",
@@ -100,14 +100,26 @@ def _stamp_import(
                 "single_qubit_duration_s",
                 "frequency_hz",
             )
-        ) or bool(item["gate_calibrations"]):
-            if stamp_global and item["provenance"] is not None:
+        )
+        has_gate_quantitative = any(
+            calibration["error_probability"] is not None or calibration["duration_s"] is not None
+            for calibration in item["gate_calibrations"]
+        )
+        if has_generic_quantitative or item["gate_calibrations"]:
+            if (
+                stamp_global
+                and item["provenance"] is not None
+                and (has_generic_quantitative or has_gate_quantitative)
+            ):
                 stamp(item["provenance"], f"qubit {item['qubit']}")
             if stamp_parameters:
                 for parameter, provenance in item["provenance_by_parameter"].items():
                     stamp(provenance, f"qubit {item['qubit']} {parameter}")
                 for calibration in item["gate_calibrations"]:
-                    if calibration["provenance"] is not None:
+                    if calibration["provenance"] is not None and (
+                        calibration["error_probability"] is not None
+                        or calibration["duration_s"] is not None
+                    ):
                         stamp(
                             calibration["provenance"],
                             f"qubit {item['qubit']} {calibration['gate']}",
@@ -122,18 +134,36 @@ def _stamp_import(
     if couplings:
         for edge in couplings:
             properties = edge["properties"]
+            has_gate_quantitative = bool(
+                properties
+                and any(
+                    item["error_probability"] is not None or item["duration_s"] is not None
+                    for item in properties["gate_calibrations"]
+                )
+            )
             if properties and (
                 properties["gate_error"] is not None
                 or properties["duration_s"] is not None
                 or properties["gate_calibrations"]
             ):
-                if stamp_global and properties["provenance"] is not None:
+                if (
+                    stamp_global
+                    and properties["provenance"] is not None
+                    and (
+                        properties["gate_error"] is not None
+                        or properties["duration_s"] is not None
+                        or has_gate_quantitative
+                    )
+                ):
                     stamp(properties["provenance"], f"coupler {edge['qubits']}")
                 if stamp_parameters:
                     for parameter, provenance in properties["provenance_by_parameter"].items():
                         stamp(provenance, f"coupler {edge['qubits']} {parameter}")
                     for calibration in properties["gate_calibrations"]:
-                        if calibration["provenance"] is not None:
+                        if calibration["provenance"] is not None and (
+                            calibration["error_probability"] is not None
+                            or calibration["duration_s"] is not None
+                        ):
                             stamp(
                                 calibration["provenance"],
                                 f"coupler {edge['qubits']} {calibration['gate']}",

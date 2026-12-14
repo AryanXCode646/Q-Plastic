@@ -22,6 +22,7 @@ class ScheduledOperation:
     operation: GateOp
     start_s: float
     end_s: float
+    control_group: str | None = None
 
 
 @dataclass(frozen=True)
@@ -264,16 +265,24 @@ def compile_and_schedule(
 
     qubit_ready = [0.0] * cfg.qubits
     coupler_ready: Dict[Tuple[int, int], float] = {}
+    control_ready: Dict[str, float] = {}
     schedule: List[ScheduledOperation] = []
     for op in physical:
+        control_group = None
         if len(op.targets) == 1:
             props = next(
                 (p for p in cfg.processor.qubit_properties if p.qubit == op.targets[0]), None
             )
             duration = props.duration_for(op.name) if props else None
+            calibration = props.calibration_for(op.name) if props else None
         else:
             edge = _edge_for(op.targets[0], op.targets[1], op.name, edges)
             duration = edge.properties.duration_for(op.name) if edge and edge.properties else None
+            calibration = (
+                edge.properties.calibration_for(op.name) if edge and edge.properties else None
+            )
+        if calibration is not None:
+            control_group = calibration.control_group
         if duration is None:
             raise ValueError(f"Missing declared duration for {op.name} on {op.targets}")
         start = max(qubit_ready[q] for q in op.targets)
@@ -282,12 +291,16 @@ def compile_and_schedule(
             start = max(start, coupler_ready.get(coupler, 0.0))
         else:
             coupler = None
+        if control_group is not None:
+            start = max(start, control_ready.get(control_group, 0.0))
         end = start + duration
         for q in op.targets:
             qubit_ready[q] = end
         if coupler is not None:
             coupler_ready[coupler] = end
-        schedule.append(ScheduledOperation(op, start, end))
+        if control_group is not None:
+            control_ready[control_group] = end
+        schedule.append(ScheduledOperation(op, start, end, control_group))
     return CompilationResult(
         tuple(physical),
         tuple(layout),

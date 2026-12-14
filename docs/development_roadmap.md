@@ -7,21 +7,20 @@
 
 ## VQP 0.3 development capabilities on this branch
 
-- Sparse heterogeneous qubit and coupler characteristics with SI units, provenance requirements for quantitative values, and T1/T2 consistency validation.
-- User calibration JSON/YAML validation and explicitly mapped CSV import with unit conversion, parameter-level provenance timestamping, and completeness reports.
-- SWAP routing over native links, reported final layouts, declared-duration ASAP schedules, and exhaustive small-circuit basis-state equivalence verification.
-- Aer device-derived gate, relaxation, and readout channels with per-qubit/per-edge values and missing-parameter reporting.
-- QAOA MaxCut and transverse-field Ising VQE workloads, each with a small exact classical reference.
+- Sparse heterogeneous qubit and coupler characteristics with SI units, provenance requirements, T1/T2 consistency, and per-operation error/duration calibration overrides.
+- User calibration JSON/YAML validation and explicitly mapped CSV import with unit conversion, per-gate fields, parameter-level provenance timestamping, and completeness reports.
+- SWAP routing over native links, reported final layouts, declared-duration ASAP schedules with qubit, coupler, and shared control-group resources, and exhaustive small-circuit basis-state equivalence verification.
+- Aer device-derived gate, relaxation, and readout channels with per-qubit/per-edge/per-gate values and missing-parameter reporting.
+- QAOA MaxCut and transverse-field Ising VQE workloads, each with a small exact classical reference and optional reproducible finite-shot objective estimates with standard errors.
 - Candidate processor comparison for a common circuit, with independent ideal and device-derived noisy simulation, logical measurement remapping, reproducible shared shots/seeds, density-matrix checks, routing/timing trade-offs, and an explicitly limited error-budget proxy.
-- CLI entry points for processor inspection, compilation, workload execution, and comparison.
+- CLI entry points for processor inspection, compilation, single-processor assessment, workload execution, and comparison.
 
 These capabilities are not a completed VQP 0.3 release. The package version is 0.2.2 until the remaining validation and integration work is independently reviewed.
 
 ## Remaining VQP 0.3 work
 
-- Support heterogeneous per-gate durations/errors rather than one generic single-qubit duration and one edge duration.
-- Validate scheduling against explicit shared hardware resources, classical dependencies, and idling intervals; current scheduling is qubit-exclusive ASAP.
-- Integrate calibration uncertainty into noise and architecture results, and add a processor-side scheduler with explicit shared control resources, classical dependencies, and idle-time effects.
+- Propagate calibration uncertainty through noise and architecture results; current uncertainty is retained as provenance but does not affect simulation parameters or reports.
+- Extend scheduling with classical dependencies, crosstalk exclusion groups, overlap constraints, and idle-time effects; current shared control groups are explicit serialization resources only.
 - Add vendor-specific calibration adapters, uncertainty propagation into noise/architecture results, and independent fixtures from real user-provided schemas; JSON/YAML values must already use SI units.
 - Extend shot-noise uncertainty through processor-derived simulation and design comparison; add optimizer robustness checks and independently derived analytic cases.
 - Expand topology and gate-equivalence tests, uncertainty propagation into analysis, resource guards on all research paths, and full single-processor acceptance workflow tests.

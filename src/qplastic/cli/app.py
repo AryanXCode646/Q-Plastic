@@ -350,6 +350,7 @@ def circuit_compile(
                     "targets": list(item.operation.targets),
                     "start_s": item.start_s,
                     "end_s": item.end_s,
+                    "control_group": item.control_group,
                 }
                 for item in compiled.schedule
             ],

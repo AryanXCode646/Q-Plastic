@@ -8,7 +8,7 @@ Q-Plastic is a local CPU-based classical simulation and virtual processor archit
 
 - **Quantum simulation:** immutable compact gate operations, big-endian logical ordering, an independent NumPy local-gate backend, and Qiskit Aer statevector and density-matrix execution.
 - **Virtual processor model:** versioned YAML configurations with topology and gate-set validation, sparse heterogeneous qubit and coupler properties, SI units, explicit provenance, and T2 ≤ 2 T1 validation.
-- **Circuit compilation:** topology-aware SWAP routing, final logical-to-physical layout, declared-duration ASAP scheduling, makespan reporting, and exhaustive computational-basis equivalence verification for small circuits.
+- **Circuit compilation:** topology-aware SWAP routing, final logical-to-physical layout, declared-duration ASAP scheduling over qubits, couplers, and optional shared control groups, makespan reporting, and exhaustive computational-basis equivalence verification for small circuits.
 - **Noise:** configured depolarizing, amplitude damping, phase damping, thermal relaxation, and readout channels; device-derived per-qubit, per-edge, and optional per-gate Aer channels preserve heterogeneous values and report missing inputs.
 - **Calibration analysis:** validate JSON/YAML calibration exports and explicitly mapped CSV with unit conversion; preserve parameter-level source/acquisition/import details and report completeness without imputing unknown values.
 - **Research workloads:** seeded QAOA MaxCut with exact classical enumeration for graphs up to 12 qubits, and VQE for a transverse-field Ising Hamiltonian with exact diagonalization up to 8 qubits.
@@ -72,7 +72,7 @@ uv run qplastic circuit assess examples/circuits/remote-cnot.json \
   --shots 4096 --seed 42 --output /tmp/processor-assessment.json
 ```
 
-This workflow compiles and verifies the circuit, schedules its physical operations, runs ideal and declared device-derived noisy simulation, remaps measurements to logical order, and exports one schema-validated analysis report.
+This workflow compiles and verifies the circuit, schedules its physical operations using qubit, coupler, and declared shared control-group resources, runs ideal and declared device-derived noisy simulation, remaps measurements to logical order, and exports one schema-validated analysis report.
 
 ### Run algorithm workloads
 

@@ -152,3 +152,40 @@ def test_gate_specific_durations_override_legacy_generic_durations() -> None:
     )
     assert compilation.schedule[0].end_s == pytest.approx(50e-9)
     assert compilation.schedule[1].end_s == pytest.approx(300e-9)
+
+
+def test_scheduler_serializes_operations_sharing_declared_control_group() -> None:
+    cfg = ProcessorConfig.model_validate(
+        {
+            "schema_version": 1,
+            "processor": {
+                "name": "shared-control",
+                "model_type": "constrained_logical",
+                "qubits": 2,
+                "qubit_properties": [
+                    {
+                        "qubit": q,
+                        "single_qubit_duration_s": 20e-9,
+                        "provenance": {"kind": "SYNTHETIC"},
+                        "gate_calibrations": [{"gate": "h", "control_group": "drive-a"}],
+                    }
+                    for q in range(2)
+                ],
+                "topology": {"type": "line"},
+                "gate_set": {"single_qubit": ["h"], "two_qubit": []},
+                "simulation": {"default_backend": "reference"},
+            },
+        }
+    )
+    logical = build_circuit([("H", (0,), ()), ("H", (1,), ())], 2)
+    compiled = compile_and_schedule(logical, cfg, n_qubits=2)
+    assert [item.start_s for item in compiled.schedule] == pytest.approx([0.0, 20e-9])
+    assert [item.control_group for item in compiled.schedule] == ["drive-a", "drive-a"]
+
+    parallel_data = cfg.model_dump(mode="python")
+    for qubit in parallel_data["processor"]["qubit_properties"]:
+        qubit["gate_calibrations"] = []
+    parallel_cfg = ProcessorConfig.model_validate(parallel_data)
+    parallel = compile_and_schedule(logical, parallel_cfg, n_qubits=2)
+    assert [item.start_s for item in parallel.schedule] == pytest.approx([0.0, 0.0])
+    assert [item.control_group for item in parallel.schedule] == [None, None]

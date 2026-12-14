@@ -17,7 +17,7 @@ Q-Plastic is organized as a Python `src/`-layout package (`src/qplastic/`) with 
   - `config.py`: Pydantic v2 schema (`ProcessorConfig`) with sparse heterogeneous device properties, per-gate calibration overrides, quantitative provenance, `yaml.safe_load`, `extra="forbid"`, and SHA-256 config hashing.
   - `topology.py`: `line`, `ring`, `fully_connected`, and `custom` coupling generators (`apply_topology`).
   - `validation.py`: Circuit gate-set, qubit-count, and directed/undirected coupling validation (`validate_circuit`, `validate_execution_limits`).
-  - `compiler.py`: SWAP routing, final layout reporting, declared-duration ASAP scheduling, and exhaustive small-system basis-state equivalence verification.
+  - `compiler.py`: SWAP routing, final layout reporting, declared-duration ASAP scheduling over qubit, coupler, and optional shared control-group resources, and exhaustive small-system basis-state equivalence verification.
   - `calibration.py`: versioned calibration JSON/YAML validation, explicitly mapped CSV import with declared unit conversion, and completeness/provenance summaries.
   - `design_space.py`: single-device assessment and common-circuit candidate comparison with independent ideal simulation, device-derived noisy Aer simulation, logical measurement remapping, and schema-versioned reports.
   - `service.py`: `ProcessorService` orchestrating configuration, topology, circuit validation, memory preflight, and backend execution.

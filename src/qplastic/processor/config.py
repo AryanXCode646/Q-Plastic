@@ -87,6 +87,7 @@ class GateCalibration(BaseModel):
     gate: str
     error_probability: Optional[float] = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     duration_s: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    control_group: Optional[str] = None
     provenance: Optional[ParameterProvenance] = None
     provenance_by_parameter: Dict[str, ParameterProvenance] = Field(default_factory=dict)
 
@@ -99,10 +100,21 @@ class GateCalibration(BaseModel):
             raise ValueError(f"Unsupported calibrated gate {value!r}")
         return gate
 
+    @field_validator("control_group")
+    @classmethod
+    def nonempty_control_group(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and not value.strip():
+            raise ValueError("control_group must be a non-empty string when supplied")
+        return value.strip() if value is not None else None
+
     @model_validator(mode="after")
     def calibrated_values_have_provenance(self) -> "GateCalibration":
-        if self.error_probability is None and self.duration_s is None:
-            raise ValueError("A gate calibration must declare error_probability or duration_s")
+        if (
+            self.error_probability is None
+            and self.duration_s is None
+            and self.control_group is None
+        ):
+            raise ValueError("A gate calibration must declare an error, duration, or control_group")
         for field_name in ("error_probability", "duration_s"):
             if (
                 getattr(self, field_name) is not None
