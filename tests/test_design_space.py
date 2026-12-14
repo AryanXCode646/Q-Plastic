@@ -3,7 +3,11 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from qplastic.processor import ProcessorConfig, compare_processor_designs
+from qplastic.processor import (
+    ProcessorConfig,
+    analyze_processor_sensitivity,
+    compare_processor_designs,
+)
 from qplastic.processor.design_space import ComparisonReport
 from qplastic.quantum.circuit_io import CircuitSpec
 
@@ -154,3 +158,61 @@ def test_design_report_uses_operation_specific_error_probability(tmp_path) -> No
     )
     row = next(item for item in report["candidates"] if item["processor"] == "per-gate")
     assert row["union_bound_gate_error_budget"] == pytest.approx(0.004 + 0.02 + 0.07)
+
+
+def test_sensitivity_analysis_recompiles_and_simulates_explicit_sweeps(tmp_path) -> None:
+    circuit = CircuitSpec.model_validate(
+        {
+            "schema_version": 1,
+            "name": "sensitivity-x",
+            "n_qubits": 3,
+            "operations": [
+                {"gate": "H", "targets": [0]},
+                {"gate": "CNOT", "targets": [0, 1]},
+            ],
+        }
+    )
+    config = _processor("sensitivity", [(0, 1), (1, 2)])
+    output = tmp_path / "sensitivity.json"
+    report = analyze_processor_sensitivity(
+        circuit,
+        config,
+        {"coupler[0,1].gate_error": [0.001, 0.04]},
+        output_path=output,
+        shots=512,
+        seed=29,
+    )
+    assert report["report_type"] == "processor_sensitivity_analysis"
+    parameter = report["parameters_ranked_by_observed_impact"][0]
+    assert parameter["baseline_value"] == pytest.approx(0.02)
+    assert [row["value"] for row in parameter["cases"]] == [0.001, 0.04]
+    assert parameter["cases"][0]["delta_from_baseline"]["total_variation_from_ideal"] is not None
+    assert output.is_file()
+
+
+def test_sensitivity_analysis_rejects_unknown_and_oversized_sweeps(tmp_path) -> None:
+    circuit = CircuitSpec.model_validate(
+        {
+            "schema_version": 1,
+            "name": "sensitivity-x",
+            "n_qubits": 3,
+            "operations": [{"gate": "H", "targets": [0]}],
+        }
+    )
+    config = _processor("sensitivity", [(0, 1), (1, 2)])
+    with pytest.raises(ValueError, match="baseline"):
+        analyze_processor_sensitivity(
+            circuit,
+            config,
+            {"coupler[0,2].gate_error": [0.01]},
+            output_path=tmp_path / "unknown.json",
+            shots=128,
+        )
+    with pytest.raises(ValueError, match="limit"):
+        analyze_processor_sensitivity(
+            circuit,
+            config,
+            {"qubit[0].t1_s": list(range(101))},
+            output_path=tmp_path / "large.json",
+            shots=128,
+        )

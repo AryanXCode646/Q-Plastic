@@ -93,3 +93,34 @@ def test_circuit_assess_runs_single_processor_vertical_workflow(tmp_path) -> Non
     assert [item["gate"] for item in candidate["schedule"]] == ["H", "SWAP", "CNOT"]
     assert all("control_group" in item for item in candidate["schedule"])
     assert sum(candidate["noisy_counts"].values()) == 256
+
+
+def test_workload_sensitivity_cli_exports_reproducible_sweep(tmp_path) -> None:
+    sweeps = tmp_path / "sweeps.json"
+    sweeps.write_text(
+        json.dumps({"qubit[0].single_qubit_error": [0.0001, 0.002]}), encoding="utf-8"
+    )
+    output = tmp_path / "sensitivity.json"
+    result = runner.invoke(
+        app,
+        [
+            "workload",
+            "sensitivity",
+            str(ROOT / "examples/circuits/remote-cnot.json"),
+            "--processor",
+            str(ROOT / "configs/processors/research-line-3q.yaml"),
+            "--sweeps",
+            str(sweeps),
+            "--shots",
+            "128",
+            "--seed",
+            "5",
+            "--output",
+            str(output),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["report_type"] == "processor_sensitivity_analysis"
+    assert report["seed"] == 5
+    assert len(report["parameters_ranked_by_observed_impact"][0]["cases"]) == 2

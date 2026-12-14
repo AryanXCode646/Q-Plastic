@@ -25,6 +25,7 @@ from ..experiments.runner import (
 from ..experiments.vqe import run_vqe_ising
 from ..processor import (
     ProcessorConfig,
+    analyze_processor_sensitivity,
     assess_processor_design,
     characterize_processor,
     compare_processor_designs,
@@ -275,6 +276,34 @@ def workload_compare_circuit(
         )
     except (FileNotFoundError, ValueError, OSError, MemoryError) as exc:
         typer.secho(f"Comparison failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(report, indent=2, sort_keys=True))
+
+
+@workload_app.command("sensitivity")
+def workload_sensitivity(
+    circuit_path: str = typer.Argument(..., help="Versioned JSON logical circuit"),
+    processor_path: str = typer.Option(..., "--processor", help="Processor YAML configuration"),
+    sweep_path: str = typer.Option(..., "--sweeps", help="JSON map of device parameters to values"),
+    output: str = typer.Option("results/sensitivity.json", "--output"),
+    shots: int = typer.Option(4096, "--shots", min=1),
+    seed: int = typer.Option(42, "--seed"),
+) -> None:
+    """Run explicit one-at-a-time parameter sweeps through compilation and simulation."""
+    try:
+        with Path(sweep_path).open("r", encoding="utf-8") as handle:
+            sweeps = json.load(handle)
+        if not isinstance(sweeps, dict) or any(
+            not isinstance(values, list) for values in sweeps.values()
+        ):
+            raise ValueError("Sweep JSON must map parameter strings to arrays of numeric values")
+        circuit = load_circuit_spec(circuit_path)
+        cfg = ProcessorConfig.load(processor_path)
+        report = analyze_processor_sensitivity(
+            circuit, cfg, sweeps, output_path=output, shots=shots, seed=seed
+        )
+    except (FileNotFoundError, ValueError, OSError, MemoryError) as exc:
+        typer.secho(f"Sensitivity analysis failed: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
     typer.echo(json.dumps(report, indent=2, sort_keys=True))
 

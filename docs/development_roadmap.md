@@ -13,6 +13,7 @@
 - Aer device-derived gate, relaxation, and readout channels with per-qubit/per-edge/per-gate values and missing-parameter reporting.
 - QAOA MaxCut and transverse-field Ising VQE workloads, each with a small exact classical reference and optional reproducible finite-shot objective estimates with standard errors.
 - Candidate processor comparison for a common circuit, with independent ideal and device-derived noisy simulation, logical measurement remapping, reproducible shared shots/seeds, density-matrix checks, routing/timing trade-offs, and an explicitly limited error-budget proxy.
+- Explicit one-parameter-at-a-time sensitivity sweeps that recompile and simulate caller-supplied device parameter values, then rank workload-specific changes in distribution TV distance and density-matrix ideal-state fidelity.
 - CLI entry points for processor inspection, compilation, single-processor assessment, workload execution, and comparison.
 
 These capabilities are not a completed VQP 0.3 release. The package version is 0.2.2 until the remaining validation and integration work is independently reviewed.
@@ -30,5 +31,5 @@ These capabilities are not a completed VQP 0.3 release. The package version is 0
 
 - Mixed-state entanglement measures and richer characterization statistics.
 - Pulse/Hamiltonian-level simulation and crosstalk or correlated-noise models, only with clearly specified physical assumptions.
-- Larger-scale design-space search with resource-aware parallel execution and sensitivity analysis.
+- Larger-scale design-space search with resource-aware parallel execution, topology and workload-depth sweeps, confidence intervals for sensitivity rankings, and calibration-uncertainty propagation.
 - Calibration ingestion adapters for specific, documented vendor data schemas.

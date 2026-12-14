@@ -6,7 +6,7 @@ import json
 import pathlib
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Literal, Sequence
+from typing import Any, Dict, Literal, Sequence, cast
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -124,6 +124,26 @@ class ProcessorAssessmentReport(BaseModel):
     workload: Dict[str, Any]
     candidate: CandidateComparison
     notes: str
+    artifact_path: str
+
+
+class SensitivityReport(BaseModel):
+    """Version-1 schema for workload-specific processor sensitivity results."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1]
+    report_type: Literal["processor_sensitivity_analysis"]
+    simulation_methodology: str
+    shots: int = Field(ge=1)
+    seed: int
+    processor: str
+    processor_config_hash: str
+    workload: Dict[str, Any]
+    baseline_metrics: Dict[str, float | None]
+    baseline_probability_standard_errors: Dict[str, float] | None
+    parameters_ranked_by_observed_impact: list[Dict[str, Any]] = Field(min_length=1)
+    interpretation: str
     artifact_path: str
 
 
@@ -417,4 +437,319 @@ def assess_processor_design(
     return report
 
 
-__all__ = ["assess_processor_design", "compare_processor_designs"]
+def _set_sweep_value(config_data: Dict[str, Any], parameter: str, value: float) -> None:
+    """Set one supported quantitative device parameter for a sensitivity case."""
+    import re
+
+    body = config_data["processor"]
+    qubit_match = re.fullmatch(r"qubit\[(\d+)\]\.([a-z][a-z0-9_]*)", parameter)
+    edge_match = re.fullmatch(r"coupler\[(\d+),(\d+)\]\.([a-z][a-z0-9_]*)", parameter)
+    gate_match = re.fullmatch(
+        r"(qubit\[(\d+)\]|coupler\[(\d+),(\d+)\])\.gate\[([A-Za-z]+)\]\."
+        r"(error_probability|duration_s)",
+        parameter,
+    )
+    if qubit_match:
+        qubit_id, field = qubit_match.groups()
+        if field not in {
+            "t1_s",
+            "t2_s",
+            "readout_p01",
+            "readout_p10",
+            "single_qubit_error",
+            "single_qubit_duration_s",
+        }:
+            raise ValueError(f"Unsupported qubit sensitivity parameter {parameter!r}")
+        record = next(
+            (item for item in body["qubit_properties"] if item["qubit"] == int(qubit_id)), None
+        )
+        if record is None:
+            raise ValueError(f"Sensitivity parameter refers to unspecified qubit {qubit_id}")
+        record[field] = value
+        record.setdefault("provenance_by_parameter", {})[field] = {
+            "kind": "SYNTHETIC",
+            "notes": "controlled sensitivity perturbation",
+        }
+        return
+
+    if edge_match:
+        q0, q1, field = edge_match.groups()
+        if field not in {"gate_error", "duration_s"}:
+            raise ValueError(f"Unsupported coupler sensitivity parameter {parameter!r}")
+        pair = {int(q0), int(q1)}
+        edges = body["topology"].get("couplings")
+        if edges is None:
+            edges = [
+                edge.model_dump(mode="python")
+                for edge in resolve_topology(ProcessorConfig.model_validate(config_data))
+            ]
+            body["topology"] = {"type": "custom", "couplings": edges}
+        record = next((item for item in edges if set(item["qubits"]) == pair), None)
+        if record is None:
+            raise ValueError(f"Sensitivity parameter refers to unknown coupler {q0},{q1}")
+        record["properties"] = record.get("properties") or {}
+        record["properties"][field] = value
+        record["properties"].setdefault("provenance_by_parameter", {})[field] = {
+            "kind": "SYNTHETIC",
+            "notes": "controlled sensitivity perturbation",
+        }
+        return
+
+    if gate_match:
+        entity, qubit_id, q0, q1, gate, field = gate_match.groups()
+        gate = gate.upper()
+        if entity.startswith("qubit["):
+            record = next(
+                (item for item in body["qubit_properties"] if item["qubit"] == int(qubit_id)),
+                None,
+            )
+            if record is None:
+                raise ValueError(f"Sensitivity parameter refers to unspecified qubit {qubit_id}")
+        else:
+            pair = {int(q0), int(q1)}
+            edges = body["topology"].get("couplings")
+            if edges is None:
+                edges = [
+                    edge.model_dump(mode="python")
+                    for edge in resolve_topology(ProcessorConfig.model_validate(config_data))
+                ]
+                body["topology"] = {"type": "custom", "couplings": edges}
+            edge = next((item for item in edges if set(item["qubits"]) == pair), None)
+            if edge is None:
+                raise ValueError(f"Sensitivity parameter refers to unknown coupler {q0},{q1}")
+            edge["properties"] = edge.get("properties") or {}
+            record = edge["properties"]
+        calibrations = record.setdefault("gate_calibrations", [])
+        calibration = next((item for item in calibrations if item["gate"] == gate), None)
+        if calibration is None:
+            calibration = {"gate": gate}
+            calibrations.append(calibration)
+        calibration[field] = value
+        calibration.setdefault("provenance_by_parameter", {})[field] = {
+            "kind": "SYNTHETIC",
+            "notes": "controlled sensitivity perturbation",
+        }
+        return
+
+    raise ValueError(f"Unsupported sensitivity parameter syntax {parameter!r}")
+
+
+def _get_sweep_value(config: ProcessorConfig, parameter: str) -> float:
+    import re
+
+    qubit_match = re.fullmatch(r"qubit\[(\d+)\]\.([a-z][a-z0-9_]*)", parameter)
+    edge_match = re.fullmatch(r"coupler\[(\d+),(\d+)\]\.([a-z][a-z0-9_]*)", parameter)
+    gate_match = re.fullmatch(
+        r"(qubit\[(\d+)\]|coupler\[(\d+),(\d+)\])\.gate\[([A-Za-z]+)\]\."
+        r"(error_probability|duration_s)",
+        parameter,
+    )
+    if qubit_match:
+        qubit_id, field = qubit_match.groups()
+        if field not in {
+            "t1_s",
+            "t2_s",
+            "readout_p01",
+            "readout_p10",
+            "single_qubit_error",
+            "single_qubit_duration_s",
+        }:
+            raise ValueError(f"Unsupported qubit sensitivity parameter {parameter!r}")
+        item = next(
+            (row for row in config.processor.qubit_properties if row.qubit == int(qubit_id)), None
+        )
+        if item is None or not hasattr(item, field):
+            raise ValueError(f"Unsupported sensitivity parameter {parameter!r}")
+        value = getattr(item, field)
+        if value is None:
+            raise ValueError(f"Sensitivity baseline {parameter!r} is unknown")
+        return float(value)
+    if edge_match:
+        q0, q1, field = edge_match.groups()
+        if field not in {"gate_error", "duration_s"}:
+            raise ValueError(f"Unsupported coupler sensitivity parameter {parameter!r}")
+        edge = next(
+            (row for row in resolve_topology(config) if set(row.qubits) == {int(q0), int(q1)}), None
+        )
+        if edge is None or edge.properties is None or not hasattr(edge.properties, field):
+            raise ValueError(f"Sensitivity baseline {parameter!r} is unknown")
+        value = getattr(edge.properties, field)
+        if value is None:
+            raise ValueError(f"Sensitivity baseline {parameter!r} is unknown")
+        return float(value)
+    if gate_match:
+        entity, qubit_id, q0, q1, gate, field = gate_match.groups()
+        if entity.startswith("qubit["):
+            record = next(
+                (row for row in config.processor.qubit_properties if row.qubit == int(qubit_id)),
+                None,
+            )
+            calibration = record.calibration_for(gate) if record else None
+            generic = (
+                record.error_for(gate)
+                if field == "error_probability" and record
+                else (record.duration_for(gate) if record else None)
+            )
+        else:
+            edge = next(
+                (row for row in resolve_topology(config) if set(row.qubits) == {int(q0), int(q1)}),
+                None,
+            )
+            calibration = (
+                edge.properties.calibration_for(gate) if edge and edge.properties else None
+            )
+            generic = (
+                edge.properties.error_for(gate)
+                if field == "error_probability" and edge and edge.properties
+                else (edge.properties.duration_for(gate) if edge and edge.properties else None)
+            )
+        value = getattr(calibration, field, None) if calibration else generic
+        if value is None:
+            raise ValueError(f"Sensitivity baseline {parameter!r} is unknown")
+        return float(value)
+    raise ValueError(f"Unsupported sensitivity parameter syntax {parameter!r}")
+
+
+def _sensitivity_metrics(candidate: Dict[str, Any]) -> Dict[str, float | None]:
+    ideal = candidate["ideal_measured_probabilities"]
+    noisy = candidate["noisy_output_probabilities"]
+    total_variation = None
+    if noisy is not None:
+        total_variation = 0.5 * sum(
+            abs(float(ideal.get(key, 0.0)) - float(noisy.get(key, 0.0)))
+            for key in set(ideal) | set(noisy)
+        )
+    density = candidate["noisy_density_summary"]
+    return {
+        "total_variation_from_ideal": total_variation,
+        "ideal_state_fidelity": (
+            float(density["ideal_state_fidelity"]) if density is not None else None
+        ),
+        "makespan_s": float(candidate["makespan_s"]),
+        "union_bound_gate_error_budget": candidate["union_bound_gate_error_budget"],
+    }
+
+
+def analyze_processor_sensitivity(
+    circuit: CircuitSpec,
+    processor: ProcessorConfig,
+    sweeps: Dict[str, Sequence[float]],
+    *,
+    output_path: str | pathlib.Path,
+    shots: int = 4096,
+    seed: int = 42,
+    max_cases: int = 100,
+) -> Dict[str, Any]:
+    """Run explicit one-parameter-at-a-time device sweeps through real simulation."""
+    if not sweeps:
+        raise ValueError("At least one parameter sweep is required")
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError("Sensitivity analysis requires an integer seed for reproducibility")
+    if not 1 <= len(sweeps) <= 16:
+        raise ValueError("Sensitivity analysis supports 1 to 16 parameters per report")
+    if isinstance(max_cases, bool) or not 1 <= max_cases <= 100:
+        raise ValueError("max_cases must be between 1 and 100")
+    cases = 0
+    for parameter, values in sweeps.items():
+        if not isinstance(parameter, str) or not parameter:
+            raise ValueError("Sensitivity parameter names must be non-empty strings")
+        if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
+            raise ValueError(f"Sensitivity values for {parameter!r} must be a numeric sequence")
+        if len(values) == 0:
+            raise ValueError(f"Sensitivity sweep {parameter!r} has no values")
+        cases += len(values)
+        for value in values:
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not np.isfinite(value)
+            ):
+                raise ValueError(f"Sensitivity values for {parameter!r} must be finite numbers")
+    if cases < 1 or cases > max_cases:
+        raise ValueError(f"Sensitivity sweep contains {cases} cases; limit is {max_cases}")
+
+    prepared: list[tuple[str, float, list[tuple[float, ProcessorConfig]]]] = []
+    for parameter, values in sweeps.items():
+        baseline_value = _get_sweep_value(processor, parameter)
+        variants: list[tuple[float, ProcessorConfig]] = []
+        for value in values:
+            config_data = processor.model_dump(mode="python")
+            _set_sweep_value(config_data, parameter, float(value))
+            variants.append((float(value), ProcessorConfig.model_validate(config_data)))
+        prepared.append((parameter, baseline_value, variants))
+
+    baseline = _candidate_report(circuit, processor, shots=shots, seed=seed)
+    baseline_metrics = _sensitivity_metrics(baseline)
+    rows: list[Dict[str, Any]] = []
+    for parameter, baseline_value, variants in prepared:
+        parameter_rows: list[Dict[str, Any]] = []
+        for value, variant in variants:
+            candidate = _candidate_report(circuit, variant, shots=shots, seed=seed)
+            metrics = _sensitivity_metrics(candidate)
+            deltas = {
+                key: (
+                    cast(float, metrics[key]) - cast(float, baseline_metrics[key])
+                    if metrics[key] is not None and baseline_metrics[key] is not None
+                    else None
+                )
+                for key in metrics
+            }
+            parameter_rows.append(
+                {
+                    "value": float(value),
+                    "metrics": metrics,
+                    "delta_from_baseline": deltas,
+                    "probability_standard_errors": candidate["noisy_probability_standard_errors"],
+                }
+            )
+        finite_impacts = [
+            abs(cast(float, row["delta_from_baseline"][metric]))
+            for row in parameter_rows
+            for metric in ("total_variation_from_ideal", "ideal_state_fidelity")
+            if row["delta_from_baseline"][metric] is not None
+        ]
+        rows.append(
+            {
+                "parameter": parameter,
+                "baseline_value": baseline_value,
+                "cases": parameter_rows,
+                "max_absolute_observed_output_impact": max(finite_impacts, default=None),
+                "impact_metric": "maximum absolute change in TV distance or ideal-state fidelity",
+            }
+        )
+    rows.sort(
+        key=lambda row: (
+            row["max_absolute_observed_output_impact"] is not None,
+            row["max_absolute_observed_output_impact"] or 0.0,
+        ),
+        reverse=True,
+    )
+    destination = pathlib.Path(output_path).expanduser().resolve()
+    report_data = {
+        "schema_version": 1,
+        "report_type": "processor_sensitivity_analysis",
+        "simulation_methodology": (
+            "one-at-a-time explicit parameter sweeps; each case recompiles and simulates "
+            "the workload"
+        ),
+        "shots": shots,
+        "seed": seed,
+        "processor": processor.name,
+        "processor_config_hash": processor.hash(),
+        "workload": {"name": circuit.name, "n_qubits": circuit.n_qubits},
+        "baseline_metrics": baseline_metrics,
+        "baseline_probability_standard_errors": baseline["noisy_probability_standard_errors"],
+        "parameters_ranked_by_observed_impact": rows,
+        "interpretation": (
+            "Observed impacts apply only to the supplied parameter values and workload; "
+            "ranking is descriptive and not a causal or statistical confidence claim."
+        ),
+        "artifact_path": str(destination),
+    }
+    report = SensitivityReport.model_validate(report_data).model_dump(mode="json")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return report
+
+
+__all__ = ["assess_processor_design", "compare_processor_designs", "analyze_processor_sensitivity"]

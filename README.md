@@ -97,6 +97,26 @@ uv run qplastic workload compare-circuit examples/circuits/remote-cnot.json \
 
 The report includes routing, timing, ideal logical probabilities, candidate-specific device-derived noisy samples, density-matrix checks, and an optional capped sum of declared gate-error probabilities. Set `--shots 4096 --seed 42` to use a reproducible shared sampling setup across candidates. The error sum is a union-bound proxy, not output fidelity.
 
+### Run a parameter sensitivity sweep
+
+Create a JSON map from device parameters to explicit candidate values:
+
+```json
+{
+  "coupler[0,1].gate_error": [0.005, 0.02, 0.05],
+  "qubit[0].t1_s": [0.00005, 0.0001, 0.0002]
+}
+```
+
+```sh
+uv run qplastic workload sensitivity examples/circuits/remote-cnot.json \
+  --processor configs/processors/research-line-3q.yaml \
+  --sweeps /tmp/device-sweeps.json --shots 4096 --seed 42 \
+  --output /tmp/sensitivity.json
+```
+
+Each one-parameter case is recompiled and simulated. The report ranks observed changes in total variation from ideal and density-matrix ideal-state fidelity, and records per-outcome shot standard errors for sampled probabilities. Total variation is sample-based; the impact ranking is descriptive and does not provide a confidence interval. Results apply only to the supplied parameter values and workload. Supported sweeps include qubit coherence, readout and generic gate parameters; coupler error/duration; and per-gate error/duration. Connectivity and workload-depth sweeps are not implemented in this command. A report is limited to 100 cases.
+
 ### Existing experiment and circuit APIs
 
 ```sh
