@@ -56,6 +56,10 @@ processor:
 
 These fields describe a virtual device configuration. They do not claim physical measurements unless backed by traceable measurement provenance.
 
+## Experimental routing and scheduling API
+
+`qplastic.processor.compile_and_schedule(operations, config, n_qubits=...)` accepts logical `GateOp` operations and emits a physical operation sequence, final logical-to-physical layout, SWAP count, and schedule. Routing uses undirected graph paths and requires native SWAP support on every traversed edge. Durations must be declared for every emitted gate (single-qubit duration on the target qubit; two-qubit duration on the edge); missing duration is an error rather than an invented estimate. The schedule is a deterministic ASAP list schedule with qubits as exclusive resources. Results are simulation planning artifacts, not pulse schedules or hardware instructions.
+
 Circuits are validated against $1 \le n_{\text{circuit}} \le n_{\text{processor}}$ and $0 \le q < n_{\text{circuit}}$ without silent gate reversal or automatic SWAP routing: a directed `CNOT` on `[0, 1]` rejects `CNOT(1, 0)`.
 
 ## Example Configurations (`configs/processors/`)
