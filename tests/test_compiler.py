@@ -12,7 +12,12 @@ def test_routes_nonlocal_gate_and_schedules_with_declared_durations() -> None:
                 "model_type": "constrained_logical",
                 "qubits": 3,
                 "qubit_properties": [
-                    {"qubit": q, "single_qubit_duration_s": 10e-9} for q in range(3)
+                    {
+                        "qubit": q,
+                        "single_qubit_duration_s": 10e-9,
+                        "provenance": {"kind": "SYNTHETIC"},
+                    }
+                    for q in range(3)
                 ],
                 "topology": {
                     "type": "custom",
@@ -21,7 +26,10 @@ def test_routes_nonlocal_gate_and_schedules_with_declared_durations() -> None:
                             "qubits": [q, q + 1],
                             "directed": False,
                             "gates": ["cx", "swap"],
-                            "properties": {"duration_s": 100e-9},
+                            "properties": {
+                                "duration_s": 100e-9,
+                                "provenance": {"kind": "SYNTHETIC"},
+                            },
                         }
                         for q in range(2)
                     ],

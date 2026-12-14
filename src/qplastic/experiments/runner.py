@@ -206,6 +206,7 @@ def _execute_and_record(
     results_dir: pathlib.Path | None = None,
     processor: str | pathlib.Path | ProcessorConfig | None = None,
     noise_profile: str | pathlib.Path | NoiseConfig | None = None,
+    device_noise: bool = False,
     theo_probs: Dict[str, float] | None = None,
     theo_state: np.ndarray | None = None,
     measurements: List[int] | None = None,
@@ -238,6 +239,10 @@ def _execute_and_record(
         noise_cfg_hash = noise_cfg.hash()
         noise_details = build_aer_noise_details(noise_cfg)
         aer_noise_model = noise_details.noise_model
+    if device_noise and proc_service is None:
+        raise ValueError("Device-derived noise requires a processor configuration")
+    if device_noise and noise_profile is not None:
+        raise ValueError("Choose either a noise profile or device-derived noise")
 
     backend_norm = backend.strip().lower()
     if backend_norm not in ("aer", "reference"):
@@ -260,6 +265,7 @@ def _execute_and_record(
             shots=shots,
             seed=seed,
             noise_profile=noise_cfg,
+            device_noise=device_noise,
             measurements=measurements,
         )
         sim_method = exec_res.simulator_method
@@ -441,6 +447,9 @@ def _execute_and_record(
         "noise_config_hash": noise_cfg_hash,
         "noise_provenance": noise_cfg.provenance if noise_cfg is not None else None,
         "noise_details": noise_details_meta,
+        "device_noise_details": (
+            exec_res.device_noise_metadata if proc_service is not None else None
+        ),
         "noise_provenance_details": circuit_noise_prov.to_metadata(),
         "timestamp": timestamp,
         "duration_seconds": duration,
@@ -472,6 +481,7 @@ def run_experiment(
     results_dir: pathlib.Path | None = None,
     processor: str | pathlib.Path | ProcessorConfig | None = None,
     noise_profile: str | pathlib.Path | NoiseConfig | None = None,
+    device_noise: bool = False,
 ) -> Dict[str, Any]:
     """Execute a predefined experiment, persist results atomically, and return the record."""
     canon_name, n_qubits, gate_ops = _load_circuit(name)
@@ -488,6 +498,7 @@ def run_experiment(
         results_dir=results_dir,
         processor=processor,
         noise_profile=noise_profile,
+        device_noise=device_noise,
         theo_probs=theo_probs,
         theo_state=theo_state,
     )
@@ -502,6 +513,7 @@ def run_circuit_spec(
     results_dir: pathlib.Path | None = None,
     processor: str | pathlib.Path | ProcessorConfig | None = None,
     noise_profile: str | pathlib.Path | NoiseConfig | None = None,
+    device_noise: bool = False,
 ) -> Dict[str, Any]:
     """Execute a user-defined :class:`CircuitSpec` and atomically persist the record."""
     gate_ops = circuit_spec_to_gate_ops(spec)
@@ -516,6 +528,7 @@ def run_circuit_spec(
         results_dir=results_dir,
         processor=processor,
         noise_profile=noise_profile,
+        device_noise=device_noise,
         measurements=spec.measurements,
     )
 
@@ -582,6 +595,7 @@ def replay_experiment(
             shots=shots,
             seed=seed,
             noise_model=aer_noise_model,
+            device_noise=meta.get("device_noise_details") is not None,
             measurements=measurements,
         )
         new_sim_method = exec_res.simulator_method

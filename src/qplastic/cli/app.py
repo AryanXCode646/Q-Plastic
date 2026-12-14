@@ -272,6 +272,9 @@ def circuit_run(
     noise_profile: Optional[str] = typer.Option(
         None, "--noise-profile", help="Path to noise profile YAML configuration"
     ),
+    device_noise: bool = typer.Option(
+        False, "--device-noise", help="Derive heterogeneous noise from the processor model"
+    ),
 ) -> None:
     """Execute a user-defined JSON circuit and save its experiment record."""
     try:
@@ -283,6 +286,7 @@ def circuit_run(
             seed=seed,
             processor=processor,
             noise_profile=noise_profile,
+            device_noise=device_noise,
         )
     except (FileNotFoundError, ValueError, MemoryError, RuntimeError) as exc:
         typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)
@@ -315,6 +319,9 @@ def experiment_run(
     noise_profile: Optional[str] = typer.Option(
         None, "--noise-profile", help="Path to noise profile YAML configuration"
     ),
+    device_noise: bool = typer.Option(
+        False, "--device-noise", help="Derive heterogeneous noise from the processor model"
+    ),
 ) -> None:
     """Run a predefined quantum experiment and save its record."""
     try:
@@ -325,6 +332,7 @@ def experiment_run(
             seed=seed,
             processor=processor,
             noise_profile=noise_profile,
+            device_noise=device_noise,
         )
     except (FileNotFoundError, ValueError, MemoryError, RuntimeError) as exc:
         typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)

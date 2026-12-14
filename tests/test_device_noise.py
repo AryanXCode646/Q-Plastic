@@ -1,0 +1,91 @@
+import numpy as np
+import pytest
+
+from qplastic.experiments.runner import replay_experiment, run_circuit_spec
+from qplastic.noise import build_device_noise_model
+from qplastic.processor import ProcessorConfig, ProcessorService
+from qplastic.quantum.circuit_io import CircuitSpec
+from qplastic.quantum.circuits import build_circuit
+
+
+def _heterogeneous_processor() -> ProcessorConfig:
+    return ProcessorConfig.model_validate(
+        {
+            "schema_version": 1,
+            "processor": {
+                "name": "heterogeneous-noise",
+                "model_type": "noisy_logical",
+                "qubits": 2,
+                "qubit_properties": [
+                    {
+                        "qubit": 0,
+                        "t1_s": 1e-6,
+                        "t2_s": 2e-6,
+                        "single_qubit_duration_s": 1e-6,
+                        "readout_p01": 0.0,
+                        "readout_p10": 0.0,
+                        "available_gates": ["x"],
+                        "provenance": {"kind": "SYNTHETIC", "source": "test"},
+                    },
+                    {
+                        "qubit": 1,
+                        "t1_s": 10e-6,
+                        "t2_s": 20e-6,
+                        "single_qubit_duration_s": 1e-6,
+                        "readout_p01": 0.0,
+                        "readout_p10": 0.0,
+                        "available_gates": ["x"],
+                        "provenance": {"kind": "SYNTHETIC", "source": "test"},
+                    },
+                ],
+                "topology": {"type": "line"},
+                "gate_set": {"single_qubit": ["x"], "two_qubit": []},
+                "simulation": {"default_backend": "aer"},
+            },
+        }
+    )
+
+
+def test_device_noise_preserves_heterogeneous_relaxation_and_provenance() -> None:
+    config = _heterogeneous_processor()
+    build = build_device_noise_model(config)
+    assert build.effective
+    assert build.metadata["processor_config_hash"] == config.hash()
+    assert len(build.metadata["applied_channels"]) == 2
+    ops = build_circuit([("X", (0,), ()), ("X", (1,), ())], 2)
+    result = ProcessorService(config).execute(
+        ops, n_qubits=2, backend="aer", shots=1000, seed=2, device_noise=True
+    )
+    assert result.noise_enabled
+    assert result.device_noise_metadata["source"] == "processor_device_model"
+    rho = result.density_matrix
+    assert rho is not None
+    p_q0_one = float(rho[2, 2].real + rho[3, 3].real)
+    p_q1_one = float(rho[1, 1].real + rho[3, 3].real)
+    assert p_q0_one == pytest.approx(np.exp(-1), abs=2e-7)
+    assert p_q1_one == pytest.approx(np.exp(-0.1), abs=2e-7)
+
+
+def test_device_noise_experiment_record_replays(tmp_path) -> None:
+    config = _heterogeneous_processor()
+    spec = CircuitSpec.model_validate(
+        {
+            "schema_version": 1,
+            "name": "device-x",
+            "n_qubits": 2,
+            "operations": [{"gate": "x", "targets": [0]}],
+        }
+    )
+    record = run_circuit_spec(
+        spec,
+        processor=config,
+        device_noise=True,
+        seed=23,
+        shots=300,
+        results_dir=tmp_path,
+    )
+    assert record["metadata"]["noise_enabled"]
+    assert record["metadata"]["device_noise_details"]["source"] == "processor_device_model"
+    replay = replay_experiment(record["metadata"]["experiment_id"], results_dir=tmp_path)
+    assert replay["density_match"]
+    assert replay["counts_match"]

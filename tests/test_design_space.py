@@ -13,7 +13,12 @@ def _processor(name: str, pairs: list[tuple[int, int]]) -> ProcessorConfig:
                 "model_type": "constrained_logical",
                 "qubits": 3,
                 "qubit_properties": [
-                    {"qubit": q, "single_qubit_duration_s": 10e-9, "single_qubit_error": 0.001}
+                    {
+                        "qubit": q,
+                        "single_qubit_duration_s": 10e-9,
+                        "single_qubit_error": 0.001,
+                        "provenance": {"kind": "SYNTHETIC"},
+                    }
                     for q in range(3)
                 ],
                 "topology": {
@@ -23,7 +28,11 @@ def _processor(name: str, pairs: list[tuple[int, int]]) -> ProcessorConfig:
                             "qubits": list(pair),
                             "directed": False,
                             "gates": ["cx", "swap"],
-                            "properties": {"duration_s": 100e-9, "gate_error": 0.02},
+                            "properties": {
+                                "duration_s": 100e-9,
+                                "gate_error": 0.02,
+                                "provenance": {"kind": "SYNTHETIC"},
+                            },
                         }
                         for pair in pairs
                     ],

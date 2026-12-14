@@ -81,6 +81,17 @@ class QubitProperties(BaseModel):
     def physical_coherence_bound(self) -> "QubitProperties":
         if self.t1_s is not None and self.t2_s is not None and self.t2_s > 2 * self.t1_s:
             raise ValueError("T2 must satisfy T2 <= 2 * T1")
+        quantitative = (
+            self.t1_s,
+            self.t2_s,
+            self.readout_p01,
+            self.readout_p10,
+            self.single_qubit_error,
+            self.single_qubit_duration_s,
+            self.frequency_hz,
+        )
+        if any(value is not None for value in quantitative) and self.provenance is None:
+            raise ValueError("Quantitative qubit properties require provenance")
         return self
 
 
@@ -93,6 +104,13 @@ class CouplerProperties(BaseModel):
     duration_s: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
     provenance: Optional[ParameterProvenance] = None
     metadata: Dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def quantitative_values_require_provenance(self) -> "CouplerProperties":
+        if (self.gate_error is not None or self.duration_s is not None) and self.provenance is None:
+            raise ValueError("Quantitative coupler properties require provenance")
+        return self
+
 
 VALID_SINGLE_QUBIT_GATES: Set[str] = {"I", "X", "Y", "Z", "H", "S", "T", "RX", "RY", "RZ"}
 VALID_TWO_QUBIT_GATES: Set[str] = {"CNOT", "CZ", "SWAP"}
@@ -271,6 +289,14 @@ class ProcessorBody(BaseModel):
             raise ValueError("qubit_properties must contain at most one entry per qubit")
         if any(q >= self.qubits for q in property_ids):
             raise ValueError("qubit_properties contains an out-of-range qubit identifier")
+        available_single = set(self.gate_set.single_qubit)
+        for item in self.qubit_properties:
+            unsupported = set(item.available_gates) - available_single
+            if unsupported:
+                raise ValueError(
+                    f"Qubit {item.qubit} lists gates outside gate_set.single_qubit: "
+                    f"{sorted(unsupported)}"
+                )
 
         if self.topology.couplings is not None:
             allowed_two = set(self.gate_set.two_qubit)

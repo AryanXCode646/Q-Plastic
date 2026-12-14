@@ -48,7 +48,11 @@ def test_heterogeneous_device_parameters_are_optional_and_validated() -> None:
                         "available_gates": ["h", "x"],
                         "provenance": {"kind": "ASSUMED", "notes": "example only"},
                     },
-                    {"qubit": 1, "frequency_hz": 5.1e9},
+                    {
+                        "qubit": 1,
+                        "frequency_hz": 5.1e9,
+                        "provenance": {"kind": "ASSUMED"},
+                    },
                 ],
                 "topology": {
                     "type": "custom",
@@ -80,10 +84,13 @@ def test_heterogeneous_device_parameters_are_optional_and_validated() -> None:
         ProcessorConfig.model_validate(invalid)
 
     invalid = cfg.to_dict()
-    invalid["processor"]["qubit_properties"][0]["provenance"] = {
-        "kind": "MEASURED"
-    }
+    invalid["processor"]["qubit_properties"][0]["provenance"] = {"kind": "MEASURED"}
     with pytest.raises(ValidationError, match="MEASURED provenance"):
+        ProcessorConfig.model_validate(invalid)
+
+    invalid = cfg.to_dict()
+    invalid["processor"]["qubit_properties"][0]["provenance"] = None
+    with pytest.raises(ValidationError, match="require provenance"):
         ProcessorConfig.model_validate(invalid)
 
 

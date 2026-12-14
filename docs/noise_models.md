@@ -33,3 +33,9 @@ Noise profiles are configured via YAML (`schema_version: 1`) and validated by `N
 ## Provenance Labels
 
 Every noise profile carries a provenance tag (`ASSUMED`, `ANALYTICAL`, `SIMULATED`, `LITERATURE-SOURCED`, `MEASURED`). All included demo profiles (`configs/noise/*.yaml`) are labeled `ASSUMED`.
+
+## Heterogeneous device-derived noise
+
+The Python API `build_device_noise_model(processor_config)` derives Aer channels per physical qubit and coupling. `ProcessorService.execute(..., device_noise=True)` uses this model with the density-matrix backend, and experiment/circuit CLI commands expose `--device-noise` when a processor is supplied. Qubit and edge gate-error values are interpreted as depolarizing probabilities. T1/T2 relaxation is applied only when T1, T2, and the corresponding gate duration are all declared. Readout errors are applied per qubit only when both assignment probabilities are known. Missing properties are listed in `device_noise_details.missing_parameters`; unknown values are never replaced with defaults.
+
+The report retains the processor configuration hash and parameter provenance. The model is an explicitly parameterized channel construction, not a claim that the supplied values are measured or that the channel captures all hardware effects. Correlated noise, crosstalk, idle-time relaxation, leakage, and pulse-level effects are not included in this adapter.
