@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from qplastic.cli.app import app
@@ -124,3 +125,39 @@ def test_workload_sensitivity_cli_exports_reproducible_sweep(tmp_path) -> None:
     assert report["report_type"] == "processor_sensitivity_analysis"
     assert report["seed"] == 5
     assert len(report["parameters_ranked_by_observed_impact"][0]["cases"]) == 2
+
+
+def test_processor_compare_calibration_cli_exports_snapshot_differences(tmp_path) -> None:
+    source = ProcessorConfig.load(ROOT / "configs/processors/research-line-3q.yaml")
+    older_data = source.model_dump(mode="python")
+    newer_data = source.model_dump(mode="python")
+    older_data["processor"]["name"] = "snapshot-device"
+    newer_data["processor"]["name"] = "snapshot-device"
+    older_data["processor"]["qubit_properties"][0]["single_qubit_error"] = 0.001
+    newer_data["processor"]["qubit_properties"][0]["single_qubit_error"] = 0.003
+    older = tmp_path / "older.yaml"
+    newer = tmp_path / "newer.yaml"
+    older.write_text(yaml.safe_dump(older_data), encoding="utf-8")
+    newer.write_text(yaml.safe_dump(newer_data), encoding="utf-8")
+    output = tmp_path / "comparison.json"
+    result = runner.invoke(
+        app,
+        [
+            "processor",
+            "compare-calibration",
+            str(older),
+            str(newer),
+            "--output",
+            str(output),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["report_type"] == "calibration_snapshot_comparison"
+    assert report["comparability"] == "parameter_comparable_chronology_unknown"
+    changed = next(
+        item
+        for item in report["parameter_changes"]
+        if item["parameter"] == "qubit[0].single_qubit_error"
+    )
+    assert changed["absolute_difference"] == pytest.approx(0.002)

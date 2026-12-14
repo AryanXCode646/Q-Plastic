@@ -4,7 +4,12 @@ from typing import Any, cast
 import pytest
 import yaml
 
-from qplastic.processor import ProcessorConfig, characterize_processor, load_calibration
+from qplastic.processor import (
+    ProcessorConfig,
+    characterize_processor,
+    compare_calibration_snapshots,
+    load_calibration,
+)
 
 
 def _document(provenance: dict[str, str]) -> dict[str, object]:
@@ -58,6 +63,61 @@ def _document(provenance: dict[str, str]) -> dict[str, object]:
             "simulation": {"default_backend": "reference"},
         },
     }
+
+
+def _snapshot(*, acquired_at: str, t1_s: float, gate_error: float, duration_s: float | None):
+    properties: dict[str, Any] = {
+        "gate_error": gate_error,
+        "provenance_by_parameter": {
+            "gate_error": {
+                "kind": "MEASURED",
+                "source": "lab-device-1",
+                "acquired_at": acquired_at,
+            }
+        },
+    }
+    if duration_s is not None:
+        properties["duration_s"] = duration_s
+        properties["provenance_by_parameter"]["duration_s"] = {
+            "kind": "MEASURED",
+            "source": "lab-device-1",
+            "acquired_at": acquired_at,
+        }
+    return ProcessorConfig.model_validate(
+        {
+            "schema_version": 1,
+            "processor": {
+                "name": "lab-device-1",
+                "model_type": "noisy_logical",
+                "qubits": 2,
+                "qubit_properties": [
+                    {
+                        "qubit": 0,
+                        "t1_s": t1_s,
+                        "provenance_by_parameter": {
+                            "t1_s": {
+                                "kind": "MEASURED",
+                                "source": "lab-device-1",
+                                "acquired_at": acquired_at,
+                            }
+                        },
+                    }
+                ],
+                "topology": {
+                    "type": "custom",
+                    "couplings": [
+                        {
+                            "qubits": [0, 1],
+                            "gates": ["cx"],
+                            "properties": properties,
+                        }
+                    ],
+                },
+                "gate_set": {"single_qubit": ["x"], "two_qubit": ["cx"]},
+                "simulation": {"default_backend": "reference"},
+            },
+        }
+    )
 
 
 def test_calibration_import_tracks_provenance_and_reports_unknowns(tmp_path) -> None:
@@ -138,6 +198,72 @@ def test_control_group_calibration_import_does_not_require_measurement_provenanc
     assert calibration.control_group == "drive-a"
     assert calibration.provenance is not None
     assert calibration.provenance.kind == "ASSUMED"
+
+
+def test_calibration_snapshot_comparison_reports_deltas_missingness_and_chronology(
+    tmp_path,
+) -> None:
+    older = _snapshot(
+        acquired_at="2026-01-01T12:00:00Z", t1_s=10e-6, gate_error=0.02, duration_s=200e-9
+    )
+    newer = _snapshot(
+        acquired_at="2026-01-02T12:00:00Z", t1_s=20e-6, gate_error=0.01, duration_s=None
+    )
+    output = tmp_path / "snapshot-comparison.json"
+    report = compare_calibration_snapshots(older, newer, output_path=output)
+    changes = {item["parameter"]: item for item in report["parameter_changes"]}
+    assert report["comparability"] == "comparable"
+    assert report["chronology"] == "newer_snapshot_acquired_after_older"
+    assert changes["qubit[0].t1_s"]["quality_change"] == "improvement"
+    assert changes["qubit[0].t1_s"]["absolute_difference"] == pytest.approx(10e-6)
+    assert changes["coupler[0,1].gate_error"]["relative_difference"] == pytest.approx(-0.5)
+    assert changes["coupler[0,1].duration_s"]["status"] == "missing_in_newer"
+    assert report["quality_improvements"] == [
+        "coupler[0,1].gate_error",
+        "qubit[0].t1_s",
+    ]
+    assert report["changed_qubits"] == [0]
+    assert report["changed_couplers"] == ["0,1"]
+    assert json.loads(output.read_text(encoding="utf-8"))["report_type"] == (
+        "calibration_snapshot_comparison"
+    )
+
+
+def test_calibration_snapshot_comparison_marks_processor_mismatch_incomparable() -> None:
+    older = _snapshot(
+        acquired_at="2026-01-01T12:00:00Z", t1_s=10e-6, gate_error=0.02, duration_s=200e-9
+    )
+    different_processor_data = older.model_dump(mode="python")
+    different_processor_data["processor"]["name"] = "other-device"
+    newer = ProcessorConfig.model_validate(different_processor_data)
+    report = compare_calibration_snapshots(older, newer)
+    assert report["comparability"] == "incomparable"
+    assert "processor names differ" in report["structural_differences"]
+
+
+def test_calibration_snapshot_comparison_flags_reversed_timestamps_and_topology_changes() -> None:
+    older = _snapshot(
+        acquired_at="2026-01-02T12:00:00Z", t1_s=10e-6, gate_error=0.02, duration_s=200e-9
+    )
+    predating = _snapshot(
+        acquired_at="2026-01-01T12:00:00Z", t1_s=9e-6, gate_error=0.03, duration_s=200e-9
+    )
+    reversed_report = compare_calibration_snapshots(older, predating)
+    assert reversed_report["comparability"] == "chronology_conflict"
+    assert reversed_report["chronology"] == "newer_snapshot_predates_older"
+    changed = next(
+        item
+        for item in reversed_report["parameter_changes"]
+        if item["parameter"] == "qubit[0].t1_s"
+    )
+    assert changed["quality_change"] == "chronology_conflict"
+
+    topology_data = older.model_dump(mode="python")
+    topology_data["processor"]["topology"]["couplings"][0]["directed"] = True
+    topology_change = ProcessorConfig.model_validate(topology_data)
+    topology_report = compare_calibration_snapshots(older, topology_change)
+    assert topology_report["comparability"] == "partially_comparable_topology_changed"
+    assert topology_report["topology_changes"]["modified_couplers"][0]["qubits"] == [0, 1]
 
 
 def test_csv_calibration_uses_explicit_column_mapping_and_converts_units(tmp_path) -> None:

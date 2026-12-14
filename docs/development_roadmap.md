@@ -9,6 +9,7 @@
 
 - Sparse heterogeneous qubit and coupler characteristics with SI units, provenance requirements, T1/T2 consistency, and per-operation error/duration calibration overrides.
 - User calibration JSON/YAML validation and explicitly mapped CSV import with unit conversion, per-gate fields, parameter-level provenance timestamping, and completeness reports.
+- Calibration snapshot comparison with parameter-level signed/absolute/relative changes, missingness, qubit/coupler changes, quality directions, and acquisition-window chronology.
 - SWAP routing over native links, reported final layouts, declared-duration ASAP schedules with qubit, coupler, and shared control-group resources, and exhaustive small-circuit basis-state equivalence verification.
 - Aer device-derived gate, relaxation, and readout channels with per-qubit/per-edge/per-gate values and missing-parameter reporting.
 - QAOA MaxCut and transverse-field Ising VQE workloads, each with a small exact classical reference and optional reproducible finite-shot objective estimates with standard errors.

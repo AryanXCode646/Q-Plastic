@@ -28,9 +28,11 @@ from ..processor import (
     analyze_processor_sensitivity,
     assess_processor_design,
     characterize_processor,
+    compare_calibration_snapshots,
     compare_processor_designs,
     compile_and_schedule,
     load_calibration,
+    load_calibration_snapshot,
     resolve_topology,
     verify_compilation_equivalence,
 )
@@ -163,6 +165,25 @@ def processor_characterize(
         report = characterize_processor(cfg)
     except Exception as exc:
         typer.secho(f"Calibration failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(report, indent=2, sort_keys=True))
+
+
+@processor_app.command("compare-calibration")
+def processor_compare_calibration(
+    older_path: str = typer.Argument(..., help="Earlier processor or calibration snapshot"),
+    newer_path: str = typer.Argument(..., help="Later processor or calibration snapshot"),
+    output: str = typer.Option(
+        "results/calibration-comparison.json", "--output", help="Comparison report path"
+    ),
+) -> None:
+    """Compare two processor calibration snapshots without imputing missing values."""
+    try:
+        older = load_calibration_snapshot(older_path)
+        newer = load_calibration_snapshot(newer_path)
+        report = compare_calibration_snapshots(older, newer, output_path=output)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        typer.secho(f"Calibration comparison failed: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
     typer.echo(json.dumps(report, indent=2, sort_keys=True))
 

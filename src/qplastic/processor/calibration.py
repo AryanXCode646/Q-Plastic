@@ -7,12 +7,41 @@ import datetime as dt
 import json
 import pathlib
 import statistics
-from typing import Any, Dict, List, Mapping, Tuple
+from typing import Any, Dict, List, Literal, Mapping, Tuple
 
 import yaml
+from pydantic import BaseModel, ConfigDict, Field
 
 from .config import VALID_SINGLE_QUBIT_GATES, VALID_TWO_QUBIT_GATES, ProcessorConfig
 from .topology import resolve_topology
+
+
+class CalibrationComparisonReport(BaseModel):
+    """Versioned schema for a two-snapshot processor calibration comparison."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1]
+    report_type: Literal["calibration_snapshot_comparison"]
+    processor: str
+    older_config_hash: str
+    newer_config_hash: str
+    comparability: str
+    structural_differences: List[str]
+    chronology: str
+    older_acquisition_window: Dict[str, str] | None
+    newer_acquisition_window: Dict[str, str] | None
+    parameter_changes: List[Dict[str, Any]]
+    changed_parameter_count: int = Field(ge=0)
+    unchanged_parameter_count: int = Field(ge=0)
+    changed_qubits: List[int]
+    changed_couplers: List[str]
+    quality_improvements: List[str]
+    quality_regressions: List[str]
+    difference_convention: str
+    missing_values: str
+    topology_changes: Dict[str, List[Any]]
+    artifact_path: str | None = None
 
 
 def load_calibration(
@@ -657,4 +686,308 @@ def _provenance_counts(config: ProcessorConfig) -> Dict[str, int]:
     return counts
 
 
-__all__ = ["load_calibration", "characterize_processor"]
+def _snapshot_parameters(config: ProcessorConfig) -> Dict[str, Dict[str, Any]]:
+    parameters: Dict[str, Dict[str, Any]] = {}
+    for item in config.processor.qubit_properties:
+        for field in (
+            "t1_s",
+            "t2_s",
+            "readout_p01",
+            "readout_p10",
+            "single_qubit_error",
+            "single_qubit_duration_s",
+            "frequency_hz",
+        ):
+            value = getattr(item, field)
+            if value is not None:
+                provenance = item.provenance_by_parameter.get(field, item.provenance)
+                parameters[f"qubit[{item.qubit}].{field}"] = {
+                    "value": float(value),
+                    "provenance": provenance.model_dump(mode="json") if provenance else None,
+                }
+        for calibration in item.gate_calibrations:
+            for field in ("error_probability", "duration_s"):
+                value = getattr(calibration, field)
+                if value is not None:
+                    provenance = calibration.provenance_by_parameter.get(
+                        field, calibration.provenance
+                    )
+                    parameters[f"qubit[{item.qubit}].gate[{calibration.gate}].{field}"] = {
+                        "value": float(value),
+                        "provenance": provenance.model_dump(mode="json") if provenance else None,
+                    }
+
+    for edge in resolve_topology(config):
+        properties = edge.properties
+        if properties is None:
+            continue
+        pair = ",".join(str(q) for q in sorted(edge.qubits))
+        for field in ("gate_error", "duration_s"):
+            value = getattr(properties, field)
+            if value is not None:
+                provenance = properties.provenance_by_parameter.get(field, properties.provenance)
+                parameters[f"coupler[{pair}].{field}"] = {
+                    "value": float(value),
+                    "provenance": provenance.model_dump(mode="json") if provenance else None,
+                }
+        for calibration in properties.gate_calibrations:
+            for field in ("error_probability", "duration_s"):
+                value = getattr(calibration, field)
+                if value is not None:
+                    provenance = calibration.provenance_by_parameter.get(
+                        field, calibration.provenance
+                    )
+                    parameters[f"coupler[{pair}].gate[{calibration.gate}].{field}"] = {
+                        "value": float(value),
+                        "provenance": provenance.model_dump(mode="json") if provenance else None,
+                    }
+    return parameters
+
+
+def _acquisition_window(parameters: Mapping[str, Mapping[str, Any]]) -> Dict[str, str] | None:
+    timestamps: List[dt.datetime] = []
+    for record in parameters.values():
+        provenance = record.get("provenance")
+        if provenance and provenance.get("acquired_at"):
+            timestamps.append(
+                dt.datetime.fromisoformat(provenance["acquired_at"].replace("Z", "+00:00"))
+            )
+    if not timestamps:
+        return None
+    return {
+        "earliest_acquired_at": min(timestamps).isoformat(),
+        "latest_acquired_at": max(timestamps).isoformat(),
+    }
+
+
+def _quality_change(parameter: str, delta: float) -> str:
+    field = parameter.rsplit(".", 1)[-1]
+    if field in {"t1_s", "t2_s"}:
+        return "improvement" if delta > 0 else "regression"
+    if field in {
+        "readout_p01",
+        "readout_p10",
+        "single_qubit_error",
+        "gate_error",
+        "error_probability",
+    }:
+        return "improvement" if delta < 0 else "regression"
+    return "neutral_tradeoff"
+
+
+def compare_calibration_snapshots(
+    older: ProcessorConfig,
+    newer: ProcessorConfig,
+    *,
+    output_path: str | pathlib.Path | None = None,
+) -> Dict[str, Any]:
+    """Compare two validated snapshots without imputing absent parameters."""
+    old_parameters = _snapshot_parameters(older)
+    new_parameters = _snapshot_parameters(newer)
+    old_window = _acquisition_window(old_parameters)
+    new_window = _acquisition_window(new_parameters)
+    structural_differences = []
+    if older.name != newer.name:
+        structural_differences.append("processor names differ")
+    if older.qubits != newer.qubits:
+        structural_differences.append("physical qubit counts differ")
+    if older.qubit_ids != newer.qubit_ids:
+        structural_differences.append("physical qubit identifiers differ")
+    if older.model_type != newer.model_type:
+        structural_differences.append("processor model types differ")
+    if set(older.gate_set.single_qubit) != set(newer.gate_set.single_qubit):
+        structural_differences.append("single-qubit gate sets differ")
+    if set(older.gate_set.two_qubit) != set(newer.gate_set.two_qubit):
+        structural_differences.append("two-qubit gate sets differ")
+    older_edge_map = {
+        tuple(sorted(edge.qubits)): {"directed": edge.directed, "gates": sorted(edge.gates)}
+        for edge in resolve_topology(older)
+    }
+    newer_edge_map = {
+        tuple(sorted(edge.qubits)): {"directed": edge.directed, "gates": sorted(edge.gates)}
+        for edge in resolve_topology(newer)
+    }
+    older_edges = set(older_edge_map)
+    newer_edges = set(newer_edge_map)
+    added_edges = sorted(newer_edges - older_edges)
+    removed_edges = sorted(older_edges - newer_edges)
+    changed_edges = sorted(
+        pair for pair in older_edges & newer_edges if older_edge_map[pair] != newer_edge_map[pair]
+    )
+    topology_changed = bool(added_edges or removed_edges or changed_edges)
+    if topology_changed:
+        structural_differences.append("coupling topology differs")
+
+    if old_window is None or new_window is None:
+        chronology = "acquisition_timestamp_unavailable"
+    elif dt.datetime.fromisoformat(new_window["earliest_acquired_at"]) > dt.datetime.fromisoformat(
+        old_window["latest_acquired_at"]
+    ):
+        chronology = "newer_snapshot_acquired_after_older"
+    elif dt.datetime.fromisoformat(new_window["latest_acquired_at"]) < dt.datetime.fromisoformat(
+        old_window["earliest_acquired_at"]
+    ):
+        chronology = "newer_snapshot_predates_older"
+    else:
+        chronology = "acquisition_windows_overlap"
+
+    identity_or_schema_changed = any(
+        item in structural_differences
+        for item in (
+            "processor names differ",
+            "physical qubit counts differ",
+            "physical qubit identifiers differ",
+            "processor model types differ",
+            "single-qubit gate sets differ",
+            "two-qubit gate sets differ",
+        )
+    )
+    if identity_or_schema_changed:
+        comparability = "incomparable"
+    elif topology_changed:
+        comparability = "partially_comparable_topology_changed"
+    elif chronology == "newer_snapshot_predates_older":
+        comparability = "chronology_conflict"
+    elif chronology == "acquisition_timestamp_unavailable":
+        comparability = "parameter_comparable_chronology_unknown"
+    elif chronology == "acquisition_windows_overlap":
+        comparability = "parameter_comparable_chronology_overlapping"
+    else:
+        comparability = "comparable"
+
+    changes = []
+    changed_qubits: set[int] = set()
+    changed_couplers: set[str] = set()
+    improvements = []
+    regressions = []
+    unchanged_count = 0
+    for parameter in sorted(set(old_parameters) | set(new_parameters)):
+        old_record = old_parameters.get(parameter)
+        new_record = new_parameters.get(parameter)
+        change: Dict[str, Any]
+        if old_record is None:
+            change = {
+                "parameter": parameter,
+                "status": "newly_available",
+                "older": None,
+                "newer": new_record,
+            }
+        elif new_record is None:
+            change = {
+                "parameter": parameter,
+                "status": "missing_in_newer",
+                "older": old_record,
+                "newer": None,
+            }
+        else:
+            old_value = float(old_record["value"])
+            new_value = float(new_record["value"])
+            delta = new_value - old_value
+            if delta == 0:
+                unchanged_count += 1
+                continue
+            quality = (
+                "incomparable"
+                if identity_or_schema_changed
+                else (
+                    "chronology_conflict"
+                    if chronology == "newer_snapshot_predates_older"
+                    else _quality_change(parameter, delta)
+                )
+            )
+            change = {
+                "parameter": parameter,
+                "status": "changed",
+                "older_value": old_value,
+                "newer_value": new_value,
+                "signed_difference": delta,
+                "absolute_difference": abs(delta),
+                "relative_difference": delta / abs(old_value) if old_value != 0 else None,
+                "quality_change": quality,
+                "older_provenance": old_record["provenance"],
+                "newer_provenance": new_record["provenance"],
+            }
+            if quality == "improvement":
+                improvements.append(parameter)
+            elif quality == "regression":
+                regressions.append(parameter)
+        changes.append(change)
+        if parameter.startswith("qubit["):
+            changed_qubits.add(int(parameter.split("]", 1)[0][6:]))
+        elif parameter.startswith("coupler["):
+            changed_couplers.add(parameter.split("]", 1)[0][8:])
+
+    changed_couplers.update(
+        f"{q0},{q1}" for q0, q1 in (*added_edges, *removed_edges, *changed_edges)
+    )
+
+    destination = pathlib.Path(output_path).expanduser().resolve() if output_path else None
+    report = {
+        "schema_version": 1,
+        "report_type": "calibration_snapshot_comparison",
+        "processor": older.name,
+        "older_config_hash": older.hash(),
+        "newer_config_hash": newer.hash(),
+        "comparability": comparability,
+        "structural_differences": structural_differences,
+        "chronology": chronology,
+        "older_acquisition_window": old_window,
+        "newer_acquisition_window": new_window,
+        "parameter_changes": changes,
+        "changed_parameter_count": len(changes),
+        "unchanged_parameter_count": unchanged_count,
+        "changed_qubits": sorted(changed_qubits),
+        "changed_couplers": sorted(changed_couplers),
+        "quality_improvements": improvements,
+        "quality_regressions": regressions,
+        "difference_convention": (
+            "signed_difference and relative_difference are newer minus older; "
+            "absolute_difference is its magnitude; relative difference is undefined "
+            "when the older value is zero"
+        ),
+        "missing_values": (
+            "Absent parameters remain unreported measurements and are never replaced with zero."
+        ),
+        "topology_changes": {
+            "added_couplers": [list(pair) for pair in added_edges],
+            "removed_couplers": [list(pair) for pair in removed_edges],
+            "modified_couplers": [
+                {
+                    "qubits": list(pair),
+                    "older": older_edge_map[pair],
+                    "newer": newer_edge_map[pair],
+                }
+                for pair in changed_edges
+            ],
+        },
+        "artifact_path": str(destination) if destination else None,
+    }
+    validated = CalibrationComparisonReport.model_validate(report).model_dump(mode="json")
+    if destination is not None:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(
+            json.dumps(validated, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+    return validated
+
+
+def load_calibration_snapshot(path: str | pathlib.Path) -> ProcessorConfig:
+    """Load a processor configuration or versioned calibration snapshot."""
+    source = pathlib.Path(path).expanduser().resolve()
+    if not source.is_file():
+        raise FileNotFoundError(f"Calibration snapshot not found: {source}")
+    with source.open("r", encoding="utf-8") as handle:
+        raw = yaml.safe_load(handle)
+    if not isinstance(raw, dict):
+        raise ValueError("Calibration snapshot must be a YAML/JSON mapping")
+    if "dataset_id" in raw:
+        return load_calibration(source)
+    return ProcessorConfig.model_validate(raw)
+
+
+__all__ = [
+    "load_calibration",
+    "load_calibration_snapshot",
+    "characterize_processor",
+    "compare_calibration_snapshots",
+]

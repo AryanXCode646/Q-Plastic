@@ -53,4 +53,17 @@ processor:
 
 All imported times must already be converted to SI units (`*_s`); `frequency_hz` is in hertz. `original_unit` records the source representation but is not used to infer or convert values. Numeric parameter records require `IMPORTED_CALIBRATION` provenance with a source, or `MEASURED` provenance with source and acquisition time. The loader records its import timestamp and prefixes imported source identifiers with `dataset_id`. This does not authenticate the source file or make assumed/synthetic values into measurements.
 
-The report includes known and unknown qubit fields, per-operation error/duration completeness and explicit gate-calibration count, T1/T2/readout and duration distributions when values exist, weakest T1 qubits and highest-error couplers, graph degree, provenance completeness, and the processor configuration hash. It never fills missing parameters. Completeness is a schema coverage fraction, not a device quality score.
+The report includes known and unknown qubit fields, per-operation error/duration completeness and explicit gate-calibration count, T1/T2/readout and duration distributions when values exist, weakest T1 qubits and highest-error couplers, graph degree, provenance completeness, and the processor configuration hash. Distribution mean and population standard deviation use the available values only; min/max are over those same values. A qubit readout summary uses `(p01 + p10) / 2` only when both assignment errors are present. Per-edge error/duration distributions include each known supported gate value, so an edge with multiple gates may contribute multiple observations. Missing values are excluded from summaries and never filled with zero. Completeness is a schema coverage fraction, not a device quality score.
+
+## Compare two snapshots
+
+Use the same processor name and physical qubit/gate schema for a direct comparison:
+
+```sh
+qplastic processor compare-calibration older.yaml newer.yaml \
+  --output results/calibration-comparison.json
+```
+
+Each input may be a regular processor configuration or a versioned calibration document. The report compares only parameters present in each snapshot, lists newly available and missing-in-newer parameters, and gives signed, magnitude, and relative differences for changed numeric values. A relative difference is `null` when the older value is zero. Lower error/readout probabilities and higher T1/T2 are labeled as quality improvements or regressions; duration/frequency changes are labeled neutral trade-offs because their system-level value depends on the workload. Added, removed, or modified couplers are reported separately and make the comparison partial. Different processor names, model types, physical qubit identities/counts, or gate sets are marked incomparable.
+
+Acquisition time is derived from each parameter's provenance. The report gives the acquisition window for each snapshot and identifies ordered, overlapping, predating, or unavailable timestamps. Imported-at timestamps are not treated as measurement acquisition times. When chronology is missing or overlapping, numeric changes remain available but the report does not claim a time-ordered calibration trend. The command compares supplied files; it does not authenticate their source.

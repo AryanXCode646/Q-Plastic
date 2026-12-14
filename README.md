@@ -45,6 +45,8 @@ uv run qplastic processor characterize path/to/calibration.yaml
 
 Calibration input schema and provenance rules are described in [calibration data docs](docs/calibration_data.md). Example research processor values are explicitly synthetic.
 
+Compare two calibration snapshots with `uv run qplastic processor compare-calibration older.yaml newer.yaml --output /tmp/calibration-comparison.json`; the report preserves missing values and flags incompatible processor schemas or acquisition chronology.
+
 ### Compile and schedule a circuit
 
 ```sh

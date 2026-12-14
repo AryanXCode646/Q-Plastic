@@ -5,7 +5,12 @@ Exports the main API for loading, validating, applying topology, and executing
 circuits on configured virtual processors.
 """
 
-from .calibration import characterize_processor, load_calibration
+from .calibration import (
+    characterize_processor,
+    compare_calibration_snapshots,
+    load_calibration,
+    load_calibration_snapshot,
+)
 from .compiler import (
     CompilationResult,
     ScheduledOperation,
@@ -38,7 +43,9 @@ __all__ = [
     "compile_and_schedule",
     "verify_compilation_equivalence",
     "load_calibration",
+    "load_calibration_snapshot",
     "characterize_processor",
+    "compare_calibration_snapshots",
     "compare_processor_designs",
     "analyze_processor_sensitivity",
     "assess_processor_design",
