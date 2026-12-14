@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import platform
 import sys
+from pathlib import Path
 from typing import Optional
 
 import typer
@@ -26,10 +27,12 @@ from ..processor import (
     ProcessorConfig,
     characterize_processor,
     compare_processor_designs,
+    compile_and_schedule,
     load_calibration,
     resolve_topology,
+    verify_compilation_equivalence,
 )
-from ..quantum.circuit_io import load_circuit_spec
+from ..quantum.circuit_io import circuit_spec_to_gate_ops, load_circuit_spec
 from ..quantum.states import state_equal
 
 app = typer.Typer(
@@ -147,6 +150,22 @@ def processor_characterize(
     typer.echo(json.dumps(report, indent=2, sort_keys=True))
 
 
+@processor_app.command("inspect")
+def processor_inspect(
+    path: str = typer.Argument(..., help="Path to processor YAML configuration"),
+) -> None:
+    """Validate a virtual processor and report declared parameter completeness."""
+    try:
+        cfg = ProcessorConfig.load(path)
+        report = characterize_processor(cfg)
+        report["model_type"] = cfg.model_type
+        report["topology"] = cfg.topology.type
+    except (FileNotFoundError, ValueError) as exc:
+        typer.secho(f"Inspection failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(report, indent=2, sort_keys=True))
+
+
 @workload_app.command("qaoa-maxcut")
 def workload_qaoa_maxcut(
     n_qubits: int = typer.Option(..., "--qubits", min=1, max=12),
@@ -258,6 +277,60 @@ def circuit_validate(
     typer.echo(f"  Operations:  {len(spec.operations)}")
     if processor is not None:
         typer.echo(f"  Processor:   validated against {processor}")
+
+
+@circuit_app.command("compile")
+def circuit_compile(
+    circuit_path: str = typer.Argument(..., help="Versioned JSON logical circuit"),
+    processor_path: str = typer.Option(..., "--processor", help="Processor YAML configuration"),
+    output: str = typer.Option("results/compiled-circuit.json", "--output"),
+) -> None:
+    """Route, schedule, equivalence-check, and export a circuit for one processor."""
+    try:
+        spec = load_circuit_spec(circuit_path)
+        config = ProcessorConfig.load(processor_path)
+        logical_ops = circuit_spec_to_gate_ops(spec)
+        compiled = compile_and_schedule(logical_ops, config, n_qubits=spec.n_qubits)
+        equivalent = verify_compilation_equivalence(logical_ops, compiled, n_qubits=spec.n_qubits)
+        if not equivalent:
+            raise ValueError(
+                "Routed circuit failed exhaustive basis-state equivalence verification"
+            )
+        report = {
+            "schema_version": 1,
+            "circuit": spec.model_dump(mode="json"),
+            "processor": config.name,
+            "processor_config_hash": config.hash(),
+            "compiled_operations": [
+                {"gate": op.name, "targets": list(op.targets), "params": list(op.params)}
+                for op in compiled.operations
+            ],
+            "initial_layout": list(compiled.initial_layout),
+            "logical_to_physical": list(compiled.logical_to_physical),
+            "swap_count": compiled.swap_count,
+            "schedule": [
+                {
+                    "gate": item.operation.name,
+                    "targets": list(item.operation.targets),
+                    "start_s": item.start_s,
+                    "end_s": item.end_s,
+                }
+                for item in compiled.schedule
+            ],
+            "makespan_s": compiled.makespan_s,
+            "equivalence_verified": True,
+            "verification": "exhaustive computational-basis inputs up to global phase",
+        }
+        destination = Path(output).expanduser().resolve()
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(
+            json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        report["artifact_path"] = str(destination)
+    except (FileNotFoundError, ValueError, OSError, MemoryError) as exc:
+        typer.secho(f"Compilation failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(report, indent=2, sort_keys=True))
 
 
 @circuit_app.command("run")
