@@ -23,7 +23,7 @@ These capabilities are not a completed VQP 0.3 release. The package version is 0
 - Validate scheduling against explicit shared hardware resources, classical dependencies, and idling intervals; current scheduling is qubit-exclusive ASAP.
 - Integrate calibration uncertainty into noise and architecture results, and add a processor-side scheduler with explicit shared control resources, classical dependencies, and idle-time effects.
 - Add vendor-specific calibration adapters, uncertainty propagation into noise/architecture results, and independent fixtures from real user-provided schemas; JSON/YAML values must already use SI units.
-- Add statistical shot-based QAOA/VQE metrics, uncertainty estimates, more optimizer robustness checks, and additional independently derived analytic cases.
+- Extend shot-noise uncertainty through processor-derived simulation and design comparison; add optimizer robustness checks and independently derived analytic cases.
 - Expand topology and gate-equivalence tests, uncertainty propagation into analysis, resource guards on all research paths, and full single-processor acceptance workflow tests.
 - Complete independent review, clean build/install checks, security scan, actual CI matrix evidence, and a reviewable pull request.
 

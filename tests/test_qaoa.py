@@ -21,3 +21,19 @@ def test_qaoa_rejects_invalid_graphs() -> None:
         run_qaoa_maxcut(2, [(0, 1), (1, 0)])
     with pytest.raises(ValueError, match="Invalid graph edge"):
         run_qaoa_maxcut(2, [(0, 2)])
+    with pytest.raises(ValueError, match="shots must be a positive integer"):
+        run_qaoa_maxcut(2, [(0, 1)], shots=0)
+
+
+def test_qaoa_shot_mode_is_seeded_and_reports_sampling_error(tmp_path) -> None:
+    first = run_qaoa_maxcut(
+        3, [(0, 1), (1, 2)], seed=13, maxiter=12, shots=256, results_dir=tmp_path
+    )
+    second = run_qaoa_maxcut(
+        3, [(0, 1), (1, 2)], seed=13, maxiter=12, shots=256, results_dir=tmp_path
+    )
+    assert first["expected_cut"] == second["expected_cut"]
+    assert first["expected_cut_standard_error"] == second["expected_cut_standard_error"]
+    assert first["final_evaluation_shots"] == 256
+    assert first["expected_cut_standard_error"] >= 0
+    assert 0 <= first["exact_statevector_expected_cut_at_parameters"] <= 2

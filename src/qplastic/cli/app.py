@@ -189,6 +189,9 @@ def workload_qaoa_maxcut(
     depth: int = typer.Option(1, "--depth", min=1),
     seed: int = typer.Option(7, "--seed"),
     maxiter: int = typer.Option(150, "--maxiter", min=1),
+    shots: Optional[int] = typer.Option(
+        None, "--shots", min=1, help="Finite-shot objective evaluations"
+    ),
     output_dir: str = typer.Option("results/qaoa", "--output-dir"),
 ) -> None:
     """Run QAOA MaxCut and compare against the exact classical optimum."""
@@ -205,6 +208,7 @@ def workload_qaoa_maxcut(
             p=depth,
             seed=seed,
             maxiter=maxiter,
+            shots=shots,
             results_dir=output_dir,
         )
     except (ValueError, OSError, RuntimeError) as exc:
@@ -222,6 +226,9 @@ def workload_vqe_ising(
     layers: int = typer.Option(2, "--layers", min=1),
     seed: int = typer.Option(7, "--seed"),
     maxiter: int = typer.Option(200, "--maxiter", min=1),
+    shots: Optional[int] = typer.Option(
+        None, "--shots", min=1, help="Shots per Pauli term and objective evaluation"
+    ),
     output_dir: str = typer.Option("results/vqe", "--output-dir"),
 ) -> None:
     """Run VQE for a transverse-field Ising model and compare with exact diagonalization."""
@@ -240,6 +247,7 @@ def workload_vqe_ising(
             layers=layers,
             seed=seed,
             maxiter=maxiter,
+            shots=shots,
             results_dir=output_dir,
         )
     except (ValueError, OSError, RuntimeError) as exc:

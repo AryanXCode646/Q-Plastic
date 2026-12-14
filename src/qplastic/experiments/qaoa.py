@@ -78,6 +78,7 @@ def run_qaoa_maxcut(
     p: int = 1,
     seed: int = 7,
     maxiter: int = 150,
+    shots: int | None = None,
     results_dir: str | pathlib.Path = "results/qaoa",
 ) -> Dict[str, Any]:
     """Optimize a QAOA parameterization and persist a reproducible JSON record."""
@@ -88,27 +89,38 @@ def run_qaoa_maxcut(
         raise ValueError("p must be a positive integer")
     if isinstance(maxiter, bool) or not isinstance(maxiter, int) or maxiter < 1:
         raise ValueError("maxiter must be a positive integer")
+    if shots is not None and (isinstance(shots, bool) or not isinstance(shots, int) or shots < 1):
+        raise ValueError("shots must be a positive integer when supplied")
 
-    def expectation(parameters: np.ndarray) -> float:
+    rng = np.random.default_rng(seed)
+
+    def evaluate(parameters: np.ndarray, *, sample: bool) -> tuple[float, float | None]:
         gammas = parameters[:p]
         betas = parameters[p:]
         state = execute_reference(
             maxcut_circuit(n_qubits, graph, gammas.tolist(), betas.tolist()), n_qubits
         )
         probs = probability_distribution(state)
-        return float(
-            sum(
-                float(probs[index]) * _cut_value(format(index, f"0{n_qubits}b"), graph)
-                for index in range(1 << n_qubits)
-            )
+        values = np.asarray(
+            [_cut_value(format(index, f"0{n_qubits}b"), graph) for index in range(1 << n_qubits)],
+            dtype=np.float64,
         )
+        exact_value = float(np.dot(probs, values))
+        if not sample or shots is None:
+            return exact_value, None
+        outcomes = rng.multinomial(shots, probs)
+        sampled_mean = float(np.dot(outcomes, values) / shots)
+        variance = max(0.0, float(np.dot(probs, values**2)) - exact_value**2)
+        return sampled_mean, float(np.sqrt(variance / shots))
 
-    rng = np.random.default_rng(seed)
+    def expectation(parameters: np.ndarray) -> float:
+        return evaluate(parameters, sample=shots is not None)[0]
+
     initial = np.concatenate((rng.uniform(0, np.pi, p), rng.uniform(0, np.pi / 2, p)))
     optimized = minimize(
         lambda x: -expectation(x), initial, method="COBYLA", options={"maxiter": maxiter}
     )
-    final_expectation = expectation(np.asarray(optimized.x))
+    final_expectation, final_standard_error = evaluate(np.asarray(optimized.x), sample=True)
     exact = max(_cut_value(format(bits, f"0{n_qubits}b"), graph) for bits in range(1 << n_qubits))
     state = execute_reference(
         maxcut_circuit(n_qubits, graph, optimized.x[:p].tolist(), optimized.x[p:].tolist()),
@@ -136,9 +148,18 @@ def run_qaoa_maxcut(
         "gammas": [float(x) for x in optimized.x[:p]],
         "betas": [float(x) for x in optimized.x[p:]],
         "expected_cut": final_expectation,
+        "exact_statevector_expected_cut_at_parameters": evaluate(
+            np.asarray(optimized.x), sample=False
+        )[0],
+        "shots_per_objective_evaluation": shots,
+        "final_evaluation_shots": shots,
+        "expected_cut_standard_error": final_standard_error,
         "exact_classical_maxcut": int(exact),
         "best_nonzero_probability_cut": int(best_sampled),
         "approximation_ratio": final_expectation / exact if exact else None,
+        "exact_statevector_approximation_ratio": (
+            evaluate(np.asarray(optimized.x), sample=False)[0] / exact if exact else None
+        ),
         "classical_reference": "exhaustive enumeration of all 2^n bit assignments",
         "simulation_backend": "NumPy reference statevector",
         "id": str(uuid.uuid4()),

@@ -86,6 +86,7 @@ def run_vqe_ising(
     layers: int = 2,
     seed: int = 7,
     maxiter: int = 200,
+    shots: int | None = None,
     results_dir: str | pathlib.Path = "results/vqe",
 ) -> Dict[str, Any]:
     """Optimize a variational state and persist energy and exact-reference metrics."""
@@ -95,6 +96,8 @@ def run_vqe_ising(
         raise ValueError("layers must be a positive integer")
     if isinstance(maxiter, bool) or not isinstance(maxiter, int) or maxiter < 1:
         raise ValueError("maxiter must be a positive integer")
+    if shots is not None and (isinstance(shots, bool) or not isinstance(shots, int) or shots < 1):
+        raise ValueError("shots must be a positive integer when supplied")
     graph = tuple(edges)
     hamiltonian = ising_hamiltonian(n_qubits, graph, coupling=coupling, field=field)
     exact_energies, exact_states = eigh(hamiltonian)
@@ -102,20 +105,52 @@ def run_vqe_ising(
     degeneracy_tol = 1e-9
     ground_manifold = exact_states[:, exact_energies <= exact_energies[0] + degeneracy_tol]
 
-    def energy(parameters: np.ndarray) -> float:
+    rng = np.random.default_rng(seed)
+
+    def evaluate(parameters: np.ndarray, *, sample: bool) -> tuple[float, float | None]:
         state = execute_reference(
             variational_circuit(n_qubits, layers, parameters.tolist()), n_qubits
         )
-        return float(np.vdot(state, hamiltonian @ state).real)
+        if not sample or shots is None:
+            return float(np.vdot(state, hamiltonian @ state).real), None
 
-    rng = np.random.default_rng(seed)
+        energy_estimate = 0.0
+        variance = 0.0
+        for a, b in graph:
+            probabilities = np.abs(state) ** 2
+            indices = np.arange(1 << n_qubits)
+            mask_a = 1 << (n_qubits - 1 - a)
+            mask_b = 1 << (n_qubits - 1 - b)
+            eigenvalues = np.where(
+                ((indices & mask_a) != 0) == ((indices & mask_b) != 0), 1.0, -1.0
+            )
+            mean = float(np.dot(probabilities, eigenvalues))
+            positive_count = rng.binomial(shots, (1.0 + mean) / 2.0)
+            sampled_mean = float(2 * positive_count / shots - 1)
+            energy_estimate -= coupling * sampled_mean
+            variance += coupling**2 * max(0.0, 1.0 - mean**2) / shots
+
+        for q in range(n_qubits):
+            indices = np.arange(1 << n_qubits)
+            mask = 1 << (n_qubits - 1 - q)
+            mean = float(np.vdot(state, state[indices ^ mask]).real)
+            positive_count = rng.binomial(shots, (1.0 + mean) / 2.0)
+            sampled_mean = float(2 * positive_count / shots - 1)
+            energy_estimate -= field * sampled_mean
+            variance += field**2 * max(0.0, 1.0 - mean**2) / shots
+        return energy_estimate, float(np.sqrt(variance))
+
+    def energy(parameters: np.ndarray) -> float:
+        return evaluate(parameters, sample=shots is not None)[0]
+
     initial = rng.uniform(-np.pi, np.pi, 2 * n_qubits * layers)
     optimized = minimize(energy, initial, method="COBYLA", options={"maxiter": maxiter})
     optimal_parameters = np.asarray(optimized.x, dtype=np.float64)
     final_state = execute_reference(
         variational_circuit(n_qubits, layers, optimal_parameters.tolist()), n_qubits
     )
-    final_energy = energy(optimal_parameters)
+    final_energy, energy_standard_error = evaluate(optimal_parameters, sample=True)
+    exact_variational_energy = evaluate(optimal_parameters, sample=False)[0]
     ground_fidelity = float(np.linalg.norm(ground_manifold.conj().T @ final_state) ** 2)
     record: Dict[str, Any] = {
         "schema_version": 1,
@@ -136,8 +171,13 @@ def run_vqe_ising(
         "objective_evaluations": int(optimized.nfev),
         "parameters": optimal_parameters.tolist(),
         "variational_energy": final_energy,
+        "exact_statevector_energy_at_parameters": exact_variational_energy,
+        "shots_per_pauli_term_per_objective_evaluation": shots,
+        "final_evaluation_shots_per_pauli_term": shots,
+        "energy_standard_error": energy_standard_error,
         "exact_ground_energy": exact_energy,
         "energy_error": final_energy - exact_energy,
+        "exact_statevector_energy_error": exact_variational_energy - exact_energy,
         "ground_subspace_fidelity": ground_fidelity,
         "ground_state_degeneracy": int(ground_manifold.shape[1]),
         "exact_reference": "scipy.linalg.eigh of the full 2^n Hamiltonian",
