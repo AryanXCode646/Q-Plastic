@@ -21,6 +21,7 @@ from ..experiments.runner import (
     run_experiment,
     show_experiment,
 )
+from ..experiments.vqe import run_vqe_ising
 from ..processor import ProcessorConfig, characterize_processor, load_calibration, resolve_topology
 from ..quantum.circuit_io import load_circuit_spec
 from ..quantum.states import state_equal
@@ -161,6 +162,41 @@ def workload_qaoa_maxcut(
             n_qubits,
             edges,
             p=depth,
+            seed=seed,
+            maxiter=maxiter,
+            results_dir=output_dir,
+        )
+    except (ValueError, OSError, RuntimeError) as exc:
+        typer.secho(f"Workload failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(record, indent=2, sort_keys=True))
+
+
+@workload_app.command("vqe-ising")
+def workload_vqe_ising(
+    n_qubits: int = typer.Option(..., "--qubits", min=1, max=8),
+    edge: list[str] = typer.Option(..., "--edge", help="Coupled pair as u,v; repeat as needed"),
+    coupling: float = typer.Option(1.0, "--coupling"),
+    field: float = typer.Option(1.0, "--field"),
+    layers: int = typer.Option(2, "--layers", min=1),
+    seed: int = typer.Option(7, "--seed"),
+    maxiter: int = typer.Option(200, "--maxiter", min=1),
+    output_dir: str = typer.Option("results/vqe", "--output-dir"),
+) -> None:
+    """Run VQE for a transverse-field Ising model and compare with exact diagonalization."""
+    try:
+        edges = []
+        for item in edge:
+            parts = item.split(",")
+            if len(parts) != 2:
+                raise ValueError(f"Invalid edge {item!r}; expected u,v")
+            edges.append((int(parts[0]), int(parts[1])))
+        record = run_vqe_ising(
+            n_qubits,
+            edges,
+            coupling=coupling,
+            field=field,
+            layers=layers,
             seed=seed,
             maxiter=maxiter,
             results_dir=output_dir,
