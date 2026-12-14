@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from qplastic.processor import (
     ProcessorConfig,
     analyze_processor_sensitivity,
+    assess_processor_design,
     compare_processor_designs,
 )
 from qplastic.processor.design_space import ComparisonReport
@@ -216,3 +217,43 @@ def test_sensitivity_analysis_rejects_unknown_and_oversized_sweeps(tmp_path) -> 
             output_path=tmp_path / "large.json",
             shots=128,
         )
+
+
+def test_assessment_propagates_absolute_gate_error_bounds(tmp_path) -> None:
+    data = _processor("bounded-errors", [(0, 1), (1, 2)]).model_dump(mode="python")
+    qubit = data["processor"]["qubit_properties"][0]
+    qubit["provenance_by_parameter"]["single_qubit_error"] = {
+        "kind": "SYNTHETIC",
+        "uncertainty": 0.0002,
+    }
+    edge_properties = data["processor"]["topology"]["couplings"][0]["properties"]
+    edge_properties["provenance_by_parameter"]["gate_error"] = {
+        "kind": "SYNTHETIC",
+        "uncertainty": 0.005,
+    }
+    processor = ProcessorConfig.model_validate(data)
+    circuit = CircuitSpec.model_validate(
+        {
+            "schema_version": 1,
+            "name": "bounded-error-circuit",
+            "n_qubits": 3,
+            "operations": [
+                {"gate": "H", "targets": [0]},
+                {"gate": "CNOT", "targets": [0, 1]},
+            ],
+        }
+    )
+    report = assess_processor_design(
+        circuit, processor, output_path=tmp_path / "bounded.json", shots=256, seed=11
+    )
+    candidate = report["candidate"]
+    interval = candidate["union_bound_gate_error_budget_interval"]
+    assert interval["uncertainty_terms_complete"] is True
+    assert interval["nominal"] == pytest.approx(0.021)
+    assert interval["lower_bound"] == pytest.approx(0.0158)
+    assert interval["upper_bound"] == pytest.approx(0.0262)
+    error_bounds = candidate["parameter_uncertainty_bounds"]["qubit[0].single_qubit_error"]
+    assert error_bounds["nominal"] == pytest.approx(0.001)
+    assert error_bounds["absolute_bound"] == pytest.approx(0.0002)
+    assert error_bounds["lower_bound"] == pytest.approx(0.0008)
+    assert error_bounds["upper_bound"] == pytest.approx(0.0012)

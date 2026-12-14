@@ -94,6 +94,10 @@ def test_circuit_assess_runs_single_processor_vertical_workflow(tmp_path) -> Non
     assert [item["gate"] for item in candidate["schedule"]] == ["H", "SWAP", "CNOT"]
     assert all("control_group" in item for item in candidate["schedule"])
     assert sum(candidate["noisy_counts"].values()) == 256
+    budget_interval = candidate["union_bound_gate_error_budget_interval"]
+    assert budget_interval["uncertainty_terms_complete"] is False
+    assert budget_interval["lower_bound"] is None
+    assert budget_interval["unavailable_uncertainty_parameters"]
 
 
 def test_workload_sensitivity_cli_exports_reproducible_sweep(tmp_path) -> None:

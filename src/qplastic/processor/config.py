@@ -35,7 +35,7 @@ ProvenanceKind = Literal["ASSUMED", "SYNTHETIC", "IMPORTED_CALIBRATION", "MEASUR
 
 
 class ParameterProvenance(BaseModel):
-    """Traceable source information for a quantitative device parameter."""
+    """Traceable source and optional absolute uncertainty bounds for a device parameter."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -77,6 +77,10 @@ class ParameterProvenance(BaseModel):
         ):
             raise ValueError("Per-parameter uncertainties must be finite and non-negative")
         return self
+
+    def uncertainty_bound(self, parameter: str) -> Optional[float]:
+        """Return a parameter-specific or shared absolute bound in the value's units."""
+        return self.uncertainty_by_parameter.get(parameter, self.uncertainty)
 
 
 class GateCalibration(BaseModel):

@@ -15,13 +15,14 @@
 - QAOA MaxCut and transverse-field Ising VQE workloads, each with a small exact classical reference and optional reproducible finite-shot objective estimates with standard errors.
 - Candidate processor comparison for a common circuit, with independent ideal and device-derived noisy simulation, logical measurement remapping, reproducible shared shots/seeds, density-matrix checks, routing/timing trade-offs, and an explicitly limited error-budget proxy.
 - Explicit one-parameter-at-a-time sensitivity sweeps that recompile and simulate caller-supplied device parameter values, then rank workload-specific changes in distribution TV distance and density-matrix ideal-state fidelity.
+- Absolute calibration uncertainty bounds are preserved in device-noise metadata and propagated into gate-error union-bound intervals. Noisy state outputs still use nominal device parameters; output-metric uncertainty propagation remains future work.
 - CLI entry points for processor inspection, compilation, single-processor assessment, workload execution, and comparison.
 
 These capabilities are not a completed VQP 0.3 release. The package version is 0.2.2 until the remaining validation and integration work is independently reviewed.
 
 ## Remaining VQP 0.3 work
 
-- Propagate calibration uncertainty through noise and architecture results; current uncertainty is retained as provenance but does not affect simulation parameters or reports.
+- Propagate calibration uncertainty into noisy output metrics and workload comparisons; current gate-error bounds affect union-bound intervals, while Aer state metrics remain nominal.
 - Extend scheduling with classical dependencies, crosstalk exclusion groups, overlap constraints, and idle-time effects; current shared control groups are explicit serialization resources only.
 - Add vendor-specific calibration adapters, uncertainty propagation into noise/architecture results, and independent fixtures from real user-provided schemas; JSON/YAML values must already use SI units.
 - Extend shot-noise uncertainty through processor-derived simulation and design comparison; add optimizer robustness checks and independently derived analytic cases.

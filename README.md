@@ -10,9 +10,9 @@ Q-Plastic is a local CPU-based classical simulation and virtual processor archit
 - **Virtual processor model:** versioned YAML configurations with topology and gate-set validation, sparse heterogeneous qubit and coupler properties, SI units, explicit provenance, and T2 ≤ 2 T1 validation.
 - **Circuit compilation:** topology-aware SWAP routing, final logical-to-physical layout, declared-duration ASAP scheduling over qubits, couplers, and optional shared control groups, makespan reporting, and exhaustive computational-basis equivalence verification for small circuits.
 - **Noise:** configured depolarizing, amplitude damping, phase damping, thermal relaxation, and readout channels; device-derived per-qubit, per-edge, and optional per-gate Aer channels preserve heterogeneous values and report missing inputs.
-- **Calibration analysis:** validate JSON/YAML calibration exports and explicitly mapped CSV with unit conversion; preserve parameter-level source/acquisition/import details and report completeness without imputing unknown values.
+- **Calibration analysis:** validate JSON/YAML calibration exports and explicitly mapped CSV with unit conversion; preserve parameter-level source/acquisition/import details, compare timestamp-aware snapshots, and report completeness without imputing unknown values.
 - **Research workloads:** seeded QAOA MaxCut with exact classical enumeration for graphs up to 12 qubits, and VQE for a transverse-field Ising Hamiltonian with exact diagonalization up to 8 qubits.
-- **Architecture comparison:** compile, schedule, ideal-simulate, compare logical output distributions, and export candidate processor reports for a common JSON circuit.
+- **Architecture comparison:** compile, schedule, ideal-simulate, compare logical output distributions, run explicit parameter sensitivity sweeps, and export candidate processor reports for a common JSON circuit. Declared absolute gate-error bounds are propagated into conservative union-bound intervals; noisy state simulations use nominal values.
 - **Reproducibility:** configuration hashes, provenance-bearing JSON results, experiment replay, and resource preflight for existing execution paths.
 
 These development capabilities are small-system research workflows. See [limitations](docs/limitations.md) and [roadmap](docs/development_roadmap.md) for their boundaries.

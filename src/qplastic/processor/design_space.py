@@ -51,6 +51,7 @@ class CandidateComparison(BaseModel):
     ideal_output_probabilities: Dict[str, float] | None = None
     ideal_measured_probabilities: Dict[str, float] | None = None
     device_noise: Dict[str, Any] | None = None
+    parameter_uncertainty_bounds: Dict[str, Dict[str, Any]] | None = None
     noisy_output_probabilities: Dict[str, float] | None = None
     noisy_counts: Dict[str, int] | None = None
     noisy_density_summary: Dict[str, Any] | None = None
@@ -61,6 +62,7 @@ class CandidateComparison(BaseModel):
     declared_gate_error_terms: int | None = None
     unknown_gate_error_terms: int | None = None
     union_bound_gate_error_budget: float | None = None
+    union_bound_gate_error_budget_interval: Dict[str, Any] | None = None
     error_budget_interpretation: str | None = None
 
     @model_validator(mode="after")
@@ -145,6 +147,161 @@ class SensitivityReport(BaseModel):
     parameters_ranked_by_observed_impact: list[Dict[str, Any]] = Field(min_length=1)
     interpretation: str
     artifact_path: str
+
+
+def _parameter_uncertainty_bounds(config: ProcessorConfig) -> Dict[str, Dict[str, Any]]:
+    """Return explicit absolute bounds for declared quantitative uncertainties."""
+    bounds: Dict[str, Dict[str, Any]] = {}
+
+    def record(
+        name: str,
+        value: float | None,
+        provenance: Any,
+        field: str,
+        *,
+        probability: bool = False,
+        positive: bool = False,
+    ) -> None:
+        if value is None or provenance is None:
+            return
+        uncertainty = provenance.uncertainty_bound(field)
+        if uncertainty is None:
+            return
+        lower = value - uncertainty
+        upper = value + uncertainty
+        if probability:
+            lower = max(0.0, lower)
+            upper = min(1.0, upper)
+        elif positive:
+            lower = max(0.0, lower)
+        bounds[name] = {
+            "nominal": value,
+            "absolute_bound": uncertainty,
+            "lower_bound": lower,
+            "upper_bound": upper,
+            "provenance": provenance.model_dump(mode="json"),
+        }
+
+    for item in config.processor.qubit_properties:
+        for field in (
+            "t1_s",
+            "t2_s",
+            "readout_p01",
+            "readout_p10",
+            "single_qubit_error",
+            "single_qubit_duration_s",
+            "frequency_hz",
+        ):
+            value = getattr(item, field)
+            source = item.provenance_by_parameter.get(field, item.provenance)
+            record(
+                f"qubit[{item.qubit}].{field}",
+                value,
+                source,
+                field,
+                probability=field in {"readout_p01", "readout_p10", "single_qubit_error"},
+                positive=field in {"t1_s", "t2_s", "single_qubit_duration_s", "frequency_hz"},
+            )
+        for calibration in item.gate_calibrations:
+            for field in ("error_probability", "duration_s"):
+                value = getattr(calibration, field)
+                source = calibration.provenance_by_parameter.get(field, calibration.provenance)
+                record(
+                    f"qubit[{item.qubit}].gate[{calibration.gate}].{field}",
+                    value,
+                    source,
+                    field,
+                    probability=field == "error_probability",
+                    positive=field == "duration_s",
+                )
+    for edge in resolve_topology(config):
+        properties = edge.properties
+        if properties is None:
+            continue
+        pair = ",".join(str(q) for q in sorted(edge.qubits))
+        for field in ("gate_error", "duration_s"):
+            value = getattr(properties, field)
+            source = properties.provenance_by_parameter.get(field, properties.provenance)
+            record(
+                f"coupler[{pair}].{field}",
+                value,
+                source,
+                field,
+                probability=field == "gate_error",
+                positive=field == "duration_s",
+            )
+        for calibration in properties.gate_calibrations:
+            for field in ("error_probability", "duration_s"):
+                value = getattr(calibration, field)
+                source = calibration.provenance_by_parameter.get(field, calibration.provenance)
+                record(
+                    f"coupler[{pair}].gate[{calibration.gate}].{field}",
+                    value,
+                    source,
+                    field,
+                    probability=field == "error_probability",
+                    positive=field == "duration_s",
+                )
+    return bounds
+
+
+def _operation_error_parameter(
+    operation: Any,
+    qubit_properties: Dict[int, Any],
+    topology_edges: Sequence[Any],
+) -> tuple[float | None, str | None, float | None]:
+    if len(operation.targets) == 1:
+        qubit = operation.targets[0]
+        props = qubit_properties.get(qubit)
+        if props is None:
+            return None, f"qubit[{qubit}].gate[{operation.name}].error_probability", None
+        calibration = props.calibration_for(operation.name)
+        if calibration is not None and calibration.error_probability is not None:
+            source = calibration.provenance_by_parameter.get(
+                "error_probability", calibration.provenance
+            )
+            field = "error_probability"
+            key = f"qubit[{qubit}].gate[{operation.name}].{field}"
+            error = calibration.error_probability
+        else:
+            source = props.provenance_by_parameter.get("single_qubit_error", props.provenance)
+            field = "single_qubit_error"
+            key = f"qubit[{qubit}].{field}"
+            error = props.single_qubit_error
+    else:
+        edge = next(
+            (
+                item
+                for item in topology_edges
+                if operation.name in item.gates
+                and (
+                    item.qubits == operation.targets
+                    if item.directed
+                    else set(item.qubits) == set(operation.targets)
+                )
+            ),
+            None,
+        )
+        if edge is None or edge.properties is None:
+            pair = ",".join(str(q) for q in sorted(operation.targets))
+            return None, f"coupler[{pair}].gate[{operation.name}].error_probability", None
+        pair = ",".join(str(q) for q in sorted(edge.qubits))
+        props = edge.properties
+        calibration = props.calibration_for(operation.name)
+        if calibration is not None and calibration.error_probability is not None:
+            source = calibration.provenance_by_parameter.get(
+                "error_probability", calibration.provenance
+            )
+            field = "error_probability"
+            key = f"coupler[{pair}].gate[{operation.name}].{field}"
+            error = calibration.error_probability
+        else:
+            source = props.provenance_by_parameter.get("gate_error", props.provenance)
+            field = "gate_error"
+            key = f"coupler[{pair}].{field}"
+            error = props.gate_error
+    uncertainty = source.uncertainty_bound(field) if source is not None else None
+    return error, key, uncertainty
 
 
 def _logical_probabilities(
@@ -250,31 +407,74 @@ def _candidate_report(
     qubit_properties = {item.qubit: item for item in config.processor.qubit_properties}
     topology_edges = resolve_topology(config)
     error_terms = []
+    error_bound_terms: Dict[str, Dict[str, float | int]] = {}
     unknown_errors = 0
+    unknown_error_uncertainties = 0
+    unavailable_gate_error_parameters: set[str] = set()
+    unavailable_uncertainty_parameters: set[str] = set()
     for scheduled in compilation.schedule:
         op = scheduled.operation
-        if len(op.targets) == 1:
-            props = qubit_properties.get(op.targets[0])
-            error = props.error_for(op.name) if props else None
-        else:
-            edge = next(
-                (
-                    item
-                    for item in topology_edges
-                    if op.name in item.gates
-                    and (
-                        item.qubits == op.targets
-                        if item.directed
-                        else set(item.qubits) == set(op.targets)
-                    )
-                ),
-                None,
-            )
-            error = edge.properties.error_for(op.name) if edge and edge.properties else None
+        error, parameter_key, uncertainty = _operation_error_parameter(
+            op, qubit_properties, topology_edges
+        )
         if error is None:
             unknown_errors += 1
+            if parameter_key is not None:
+                unavailable_gate_error_parameters.add(parameter_key)
         else:
             error_terms.append(error)
+            if uncertainty is None or parameter_key is None:
+                unknown_error_uncertainties += 1
+                if parameter_key is not None:
+                    unavailable_uncertainty_parameters.add(parameter_key)
+            else:
+                current = error_bound_terms.setdefault(
+                    parameter_key, {"nominal": error, "absolute_bound": uncertainty, "count": 0}
+                )
+                current["count"] = int(current["count"]) + 1
+    parameter_uncertainty_bounds = _parameter_uncertainty_bounds(config)
+    device_noise_metadata = dict(noise_build.metadata)
+    device_noise_metadata["parameter_uncertainty_bounds"] = parameter_uncertainty_bounds
+    device_noise_metadata["uncertainty_interpretation"] = (
+        "absolute bounds are reported separately; Aer simulations use nominal parameter values"
+    )
+    gate_error_budget_interval: Dict[str, Any] | None = None
+    if unknown_errors == 0 and unknown_error_uncertainties == 0:
+        lower = sum(
+            int(item["count"]) * max(0.0, float(item["nominal"]) - float(item["absolute_bound"]))
+            for item in error_bound_terms.values()
+        )
+        upper = sum(
+            int(item["count"]) * min(1.0, float(item["nominal"]) + float(item["absolute_bound"]))
+            for item in error_bound_terms.values()
+        )
+        gate_error_budget_interval = {
+            "lower_bound": min(1.0, lower),
+            "nominal": min(1.0, float(sum(error_terms))),
+            "upper_bound": min(1.0, upper),
+            "uncertainty_terms_complete": True,
+            "parameter_uncertainties": error_bound_terms,
+            "interpretation": (
+                "capped interval for the union-bound proxy using declared absolute parameter "
+                "bounds; repeated uses of a shared parameter receive the same bound"
+            ),
+        }
+    else:
+        gate_error_budget_interval = {
+            "lower_bound": None,
+            "nominal": min(1.0, float(sum(error_terms))) if unknown_errors == 0 else None,
+            "upper_bound": None,
+            "uncertainty_terms_complete": False,
+            "unknown_error_terms": unknown_errors,
+            "unknown_uncertainty_terms": unknown_error_uncertainties,
+            "unavailable_gate_error_parameters": sorted(unavailable_gate_error_parameters),
+            "unavailable_uncertainty_parameters": sorted(unavailable_uncertainty_parameters),
+            "parameter_uncertainties": error_bound_terms,
+            "interpretation": (
+                "no interval is estimated when a declared gate error or its uncertainty "
+                "bound is unknown"
+            ),
+        }
     return {
         "processor": config.name,
         "processor_config_hash": config.hash(),
@@ -309,7 +509,8 @@ def _candidate_report(
         "equivalence_verified": equivalent,
         "ideal_output_probabilities": ideal_probabilities,
         "ideal_measured_probabilities": ideal_measured_probabilities,
-        "device_noise": noise_build.metadata,
+        "device_noise": device_noise_metadata,
+        "parameter_uncertainty_bounds": parameter_uncertainty_bounds,
         "noisy_output_probabilities": noisy_probabilities,
         "noisy_counts": noisy_counts,
         "noisy_density_summary": density_summary,
@@ -324,6 +525,7 @@ def _candidate_report(
         "union_bound_gate_error_budget": min(1.0, float(sum(error_terms)))
         if unknown_errors == 0
         else None,
+        "union_bound_gate_error_budget_interval": gate_error_budget_interval,
         "error_budget_interpretation": (
             "Capped sum of declared per-operation error probabilities; not a noisy simulation"
         ),
