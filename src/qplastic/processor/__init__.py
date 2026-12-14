@@ -6,7 +6,6 @@ circuits on configured virtual processors.
 """
 
 from .calibration import characterize_processor, load_calibration
-from .design_space import compare_processor_designs
 from .compiler import (
     CompilationResult,
     ScheduledOperation,
@@ -14,6 +13,7 @@ from .compiler import (
     verify_compilation_equivalence,
 )
 from .config import ProcessorConfig
+from .design_space import compare_processor_designs
 from .service import ProcessorExecutionResult, ProcessorService
 from .topology import (
     apply_topology,
