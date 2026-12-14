@@ -16,7 +16,7 @@ from ..backends.reference_backend import MAX_REFERENCE_QUBITS, execute_reference
 from ..noise.aer_adapter import build_device_noise_model
 from ..quantum.circuit_io import CircuitSpec, circuit_spec_to_gate_ops
 from ..quantum.states import probability_distribution
-from .compiler import compile_and_schedule
+from .compiler import compile_and_schedule, verify_compilation_equivalence
 from .config import ProcessorConfig
 from .topology import resolve_topology
 from .validation import validate_execution_limits
@@ -39,6 +39,15 @@ class CandidateComparison(BaseModel):
     swap_count: int | None = None
     logical_to_physical: list[int] | None = None
     makespan_s: float | None = None
+    routing_strategy: str | None = None
+    original_depth: int | None = None
+    compiled_depth: int | None = None
+    single_qubit_gate_count: int | None = None
+    two_qubit_gate_count: int | None = None
+    added_gate_overhead: int | None = None
+    compiled_operations: list[Dict[str, Any]] | None = None
+    schedule: list[Dict[str, Any]] | None = None
+    equivalence_verified: bool | None = None
     ideal_output_probabilities: Dict[str, float] | None = None
     ideal_measured_probabilities: Dict[str, float] | None = None
     device_noise: Dict[str, Any] | None = None
@@ -68,6 +77,10 @@ class CandidateComparison(BaseModel):
                 self.makespan_s,
                 self.ideal_output_probabilities,
                 self.device_noise,
+                self.routing_strategy,
+                self.compiled_operations,
+                self.schedule,
+                self.equivalence_verified,
             )
             if any(value is None for value in required) or self.reason is not None:
                 raise ValueError(
@@ -92,6 +105,24 @@ class ComparisonReport(BaseModel):
     timestamp: str
     workload: Dict[str, Any]
     candidates: list[CandidateComparison] = Field(min_length=2)
+    notes: str
+    artifact_path: str
+
+
+class ProcessorAssessmentReport(BaseModel):
+    """Versioned, single-processor compile/schedule/simulate analysis artifact."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1]
+    report_type: Literal["processor_design_assessment"]
+    simulation_methodology: Dict[str, str]
+    shots: int = Field(ge=1)
+    seed: int | None
+    id: str
+    timestamp: str
+    workload: Dict[str, Any]
+    candidate: CandidateComparison
     notes: str
     artifact_path: str
 
@@ -131,6 +162,9 @@ def _candidate_report(
         )
     validate_execution_limits(config, shots=shots, n_qubits=config.qubits)
     compilation = compile_and_schedule(logical_ops, config, n_qubits=spec.n_qubits)
+    equivalent = verify_compilation_equivalence(logical_ops, compilation, n_qubits=spec.n_qubits)
+    if not equivalent:
+        raise ValueError("Compiled circuit failed exhaustive equivalence verification")
     ideal_state = execute_reference(list(compilation.operations), config.qubits)
     ideal_probabilities = _logical_probabilities(
         ideal_state, config.qubits, compilation.logical_to_physical
@@ -222,6 +256,26 @@ def _candidate_report(
         "swap_count": compilation.swap_count,
         "logical_to_physical": list(compilation.logical_to_physical),
         "makespan_s": compilation.makespan_s,
+        "routing_strategy": compilation.routing_strategy,
+        "original_depth": compilation.original_depth,
+        "compiled_depth": compilation.compiled_depth,
+        "single_qubit_gate_count": compilation.single_qubit_gate_count,
+        "two_qubit_gate_count": compilation.two_qubit_gate_count,
+        "added_gate_overhead": compilation.added_gate_overhead,
+        "compiled_operations": [
+            {"gate": op.name, "targets": list(op.targets), "params": list(op.params)}
+            for op in compilation.operations
+        ],
+        "schedule": [
+            {
+                "gate": item.operation.name,
+                "targets": list(item.operation.targets),
+                "start_s": item.start_s,
+                "end_s": item.end_s,
+            }
+            for item in compilation.schedule
+        ],
+        "equivalence_verified": equivalent,
         "ideal_output_probabilities": ideal_probabilities,
         "ideal_measured_probabilities": ideal_measured_probabilities,
         "device_noise": noise_build.metadata,
@@ -306,4 +360,50 @@ def compare_processor_designs(
     return report
 
 
-__all__ = ["compare_processor_designs"]
+def assess_processor_design(
+    circuit: CircuitSpec,
+    processor: ProcessorConfig,
+    *,
+    output_path: str | pathlib.Path,
+    shots: int = 4096,
+    seed: int | None = None,
+) -> Dict[str, Any]:
+    """Compile, verify, schedule, simulate, analyze, and export for one processor."""
+    if isinstance(shots, bool) or not isinstance(shots, int) or shots < 1:
+        raise ValueError("shots must be a positive integer")
+    candidate = _candidate_report(circuit, processor, shots=shots, seed=seed)
+    if candidate["status"] != "ok":
+        raise ValueError(candidate.get("reason", "Processor assessment failed"))
+    destination = pathlib.Path(output_path).expanduser().resolve()
+    payload = {
+        "schema_version": 1,
+        "report_type": "processor_design_assessment",
+        "simulation_methodology": {
+            "ideal": "independent NumPy reference statevector",
+            "noisy": "Qiskit Aer density-matrix simulation using declared processor parameters",
+            "device_noise": "per-qubit/per-edge processor parameters; unavailable values omitted",
+        },
+        "shots": shots,
+        "seed": seed,
+        "id": str(uuid.uuid4()),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "workload": {
+            "name": circuit.name,
+            "n_qubits": circuit.n_qubits,
+            "operations": [op.model_dump(mode="json") for op in circuit.operations],
+            "measurements": circuit.measurements,
+        },
+        "candidate": candidate,
+        "notes": (
+            "Compilation equivalence is exhaustively verified for computational-basis inputs. "
+            "Ideal probabilities exclude noise; stochastic metrics use the recorded shots and seed."
+        ),
+        "artifact_path": str(destination),
+    }
+    report = ProcessorAssessmentReport.model_validate(payload).model_dump(mode="json")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return report
+
+
+__all__ = ["assess_processor_design", "compare_processor_designs"]

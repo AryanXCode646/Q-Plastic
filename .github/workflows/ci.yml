@@ -78,6 +78,7 @@ jobs:
           done
           /tmp/qplastic-smoke/bin/qplastic circuit validate configs/circuits/example.json
           /tmp/qplastic-smoke/bin/qplastic circuit run configs/circuits/example.json --seed 42 --shots 256
+          /tmp/qplastic-smoke/bin/qplastic circuit assess examples/circuits/remote-cnot.json --processor configs/processors/research-line-3q.yaml --seed 42 --shots 256 --output /tmp/qplastic-assessment.json
           EXP_ID=$(/tmp/qplastic-smoke/bin/qplastic experiment run bell-state --seed 42 --shots 256 | awk '/^Experiment ID:/ {print $3}')
           /tmp/qplastic-smoke/bin/qplastic experiment replay "$EXP_ID"
           rm -rf /tmp/qplastic-smoke

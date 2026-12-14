@@ -64,6 +64,16 @@ uv run qplastic experiment run bell-state \
 
 For custom circuits, use `qplastic circuit run FILE.json --processor FILE.yaml --device-noise`. Device-derived models use explicitly declared per-qubit/per-edge values. `single_qubit_error` and `gate_error` are interpreted as depolarizing probabilities; relaxation requires T1, T2, and duration. Unknown values are reported, not filled in.
 
+### Assess one processor end to end
+
+```sh
+uv run qplastic circuit assess examples/circuits/remote-cnot.json \
+  --processor configs/processors/research-line-3q.yaml \
+  --shots 4096 --seed 42 --output /tmp/processor-assessment.json
+```
+
+This workflow compiles and verifies the circuit, schedules its physical operations, runs ideal and declared device-derived noisy simulation, remaps measurements to logical order, and exports one schema-validated analysis report.
+
 ### Run algorithm workloads
 
 ```sh

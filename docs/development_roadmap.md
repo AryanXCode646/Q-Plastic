@@ -21,7 +21,7 @@ These capabilities are not a completed VQP 0.3 release. The package version is 0
 
 - Support heterogeneous per-gate durations/errors rather than one generic single-qubit duration and one edge duration.
 - Validate scheduling against explicit shared hardware resources, classical dependencies, and idling intervals; current scheduling is qubit-exclusive ASAP.
-- Make the compile→schedule→noisy-simulate path available for one processor as a single first-class command; candidate comparison already uses this integrated internal path, while standalone compile and standard experiment execution remain separate workflows.
+- Integrate calibration uncertainty into noise and architecture results, and add a processor-side scheduler with explicit shared control resources, classical dependencies, and idle-time effects.
 - Add vendor-specific calibration adapters, uncertainty propagation into noise/architecture results, and independent fixtures from real user-provided schemas; JSON/YAML values must already use SI units.
 - Add statistical shot-based QAOA/VQE metrics, uncertainty estimates, more optimizer robustness checks, and additional independently derived analytic cases.
 - Expand topology and gate-equivalence tests, uncertainty propagation into analysis, resource guards on all research paths, and full single-processor acceptance workflow tests.

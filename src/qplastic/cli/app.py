@@ -25,6 +25,7 @@ from ..experiments.runner import (
 from ..experiments.vqe import run_vqe_ising
 from ..processor import (
     ProcessorConfig,
+    assess_processor_design,
     characterize_processor,
     compare_processor_designs,
     compile_and_schedule,
@@ -356,6 +357,25 @@ def circuit_compile(
         report["artifact_path"] = str(destination)
     except (FileNotFoundError, ValueError, OSError, MemoryError) as exc:
         typer.secho(f"Compilation failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(report, indent=2, sort_keys=True))
+
+
+@circuit_app.command("assess")
+def circuit_assess(
+    circuit_path: str = typer.Argument(..., help="Versioned JSON logical circuit"),
+    processor_path: str = typer.Option(..., "--processor", help="Processor YAML configuration"),
+    output: str = typer.Option("results/processor-assessment.json", "--output"),
+    shots: int = typer.Option(4096, "--shots", min=1),
+    seed: Optional[int] = typer.Option(None, "--seed"),
+) -> None:
+    """Compile, verify, schedule, simulate, analyze, and export for one processor."""
+    try:
+        spec = load_circuit_spec(circuit_path)
+        config = ProcessorConfig.load(processor_path)
+        report = assess_processor_design(spec, config, output_path=output, shots=shots, seed=seed)
+    except (FileNotFoundError, ValueError, OSError, MemoryError, RuntimeError) as exc:
+        typer.secho(f"Assessment failed: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
     typer.echo(json.dumps(report, indent=2, sort_keys=True))
 

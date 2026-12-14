@@ -13,7 +13,7 @@ from .compiler import (
     verify_compilation_equivalence,
 )
 from .config import ProcessorConfig
-from .design_space import compare_processor_designs
+from .design_space import assess_processor_design, compare_processor_designs
 from .service import ProcessorExecutionResult, ProcessorService
 from .topology import (
     apply_topology,
@@ -35,6 +35,7 @@ __all__ = [
     "load_calibration",
     "characterize_processor",
     "compare_processor_designs",
+    "assess_processor_design",
     "validate_circuit",
     "validate_execution_limits",
     "apply_topology",

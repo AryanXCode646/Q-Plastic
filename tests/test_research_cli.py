@@ -57,3 +57,32 @@ def test_research_processor_examples_are_heterogeneous_synthetic_devices() -> No
     assert len(line_errors) > 1
     assert len(mesh_errors) > 1
     assert all(item.provenance and item.provenance.kind == "SYNTHETIC" for item in line_qubits)
+
+
+def test_circuit_assess_runs_single_processor_vertical_workflow(tmp_path) -> None:
+    output = tmp_path / "assessment.json"
+    result = runner.invoke(
+        app,
+        [
+            "circuit",
+            "assess",
+            str(ROOT / "examples/circuits/remote-cnot.json"),
+            "--processor",
+            str(ROOT / "configs/processors/research-line-3q.yaml"),
+            "--shots",
+            "256",
+            "--seed",
+            "42",
+            "--output",
+            str(output),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    report = json.loads(output.read_text(encoding="utf-8"))
+    candidate = report["candidate"]
+    assert report["report_type"] == "processor_design_assessment"
+    assert candidate["equivalence_verified"] is True
+    assert candidate["swap_count"] == 1
+    assert candidate["compiled_operations"][0]["gate"] == "H"
+    assert [item["gate"] for item in candidate["schedule"]] == ["H", "SWAP", "CNOT"]
+    assert sum(candidate["noisy_counts"].values()) == 256
