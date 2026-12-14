@@ -20,7 +20,7 @@ from ..experiments.runner import (
     run_experiment,
     show_experiment,
 )
-from ..processor import ProcessorConfig, resolve_topology
+from ..processor import ProcessorConfig, characterize_processor, load_calibration, resolve_topology
 from ..quantum.circuit_io import load_circuit_spec
 from ..quantum.states import state_equal
 
@@ -121,6 +121,20 @@ def processor_validate(
         f"  Backend:     {cfg.simulation.default_backend} (precision={cfg.simulation.precision})"
     )
     typer.echo(f"  Config hash: {cfg.hash()}")
+
+
+@processor_app.command("characterize")
+def processor_characterize(
+    path: str = typer.Argument(..., help="Path to version-1 calibration YAML"),
+) -> None:
+    """Validate imported calibration data and report parameter completeness."""
+    try:
+        cfg = load_calibration(path)
+        report = characterize_processor(cfg)
+    except Exception as exc:
+        typer.secho(f"Calibration failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(report, indent=2, sort_keys=True))
 
 
 @circuit_app.command("validate")
