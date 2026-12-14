@@ -8,7 +8,7 @@ and state representations in Q-Plastic's canonical big-endian qubit order
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -30,6 +30,7 @@ class NoisyExecutionResult:
     simulator_method: str
     transpiled_gate_counts: Dict[str, int]
     density_validation: Dict[str, Any]
+    transpiled_operations: List[Tuple[str, Tuple[int, ...]]] = field(default_factory=list)
 
 
 def _gateop_to_qiskit(gate: GateOp, qc: QuantumCircuit) -> None:
@@ -190,6 +191,13 @@ def execute_noisy_circuit(
     backend = AerSimulator(method="density_matrix", noise_model=noise_model)
     tqc = transpile(qc, backend=backend, optimization_level=0)
     transpiled_counts = {str(k): int(v) for k, v in tqc.count_ops().items()}
+    transpiled_operations = [
+        (
+            item.operation.name,
+            tuple(tqc.find_bit(qubit).index for qubit in item.qubits),
+        )
+        for item in tqc.data
+    ]
 
     tqc.save_density_matrix()
     for c_idx, q_idx in enumerate(meas_qubits):
@@ -216,6 +224,7 @@ def execute_noisy_circuit(
         simulator_method="density_matrix",
         transpiled_gate_counts=transpiled_counts,
         density_validation=dm_val,
+        transpiled_operations=transpiled_operations,
     )
 
 

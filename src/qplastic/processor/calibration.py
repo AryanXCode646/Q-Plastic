@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Literal, Mapping, Tuple
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..core.json_io import atomic_write_json
 from .config import VALID_SINGLE_QUBIT_GATES, VALID_TWO_QUBIT_GATES, ProcessorConfig
 from .topology import resolve_topology
 
@@ -964,10 +965,7 @@ def compare_calibration_snapshots(
     }
     validated = CalibrationComparisonReport.model_validate(report).model_dump(mode="json")
     if destination is not None:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(
-            json.dumps(validated, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
+        atomic_write_json(destination, validated)
     return validated
 
 

@@ -10,11 +10,9 @@ from __future__ import annotations
 
 import importlib.metadata
 import json
-import os
 import pathlib
 import platform
 import subprocess
-import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
@@ -25,6 +23,7 @@ import numpy as np
 from ..backends.aer_backend import execute_circuit, execute_noisy_circuit
 from ..backends.reference_backend import MAX_REFERENCE_QUBITS, execute_reference
 from ..core.config import QPlasticConfig
+from ..core.json_io import atomic_write_json
 from ..core.resource_limits import (
     check_memory,
     get_memory_diagnostics,
@@ -171,17 +170,7 @@ def _load_circuit(name: str) -> tuple[str, int, List[Any]]:
 
 
 def _atomic_write_json(path: pathlib.Path, payload: Dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.stem}.", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2, sort_keys=True)
-            f.write("\n")
-        os.replace(tmp_name, path)
-    except Exception:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
-        raise
+    atomic_write_json(path, payload)
 
 
 def _deserialize_statevector(items: List[Dict[str, float]]) -> np.ndarray:
@@ -257,6 +246,7 @@ def _execute_and_record(
         ref_probs = probability_dict(ref_state, n_qubits)
 
     exec_prov = None
+    transpiled_operations = None
     if proc_service is not None:
         exec_res = proc_service.execute(
             gate_ops,
@@ -299,6 +289,7 @@ def _execute_and_record(
                 aer_state = None
                 noisy_dm = noisy_res.density_matrix
                 transpiled_gate_counts = noisy_res.transpiled_gate_counts
+                transpiled_operations = noisy_res.transpiled_operations
                 density_validation = noisy_res.density_validation
             else:
                 sim_method = "statevector"
@@ -413,6 +404,7 @@ def _execute_and_record(
             noise_details,
             transpiled_gate_counts,
             meas_list,
+            transpiled_operations=transpiled_operations,
         )
     )
     noise_details_meta: Dict[str, Any] | None = None

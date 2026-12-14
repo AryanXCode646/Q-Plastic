@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import pathlib
 import uuid
 from datetime import datetime, timezone
@@ -13,6 +12,7 @@ from scipy.linalg import eigh
 from scipy.optimize import minimize
 
 from ..backends.reference_backend import MAX_REFERENCE_QUBITS, execute_reference
+from ..core.json_io import atomic_write_json
 from ..quantum.circuits import GateOp, build_circuit
 from ..quantum.gates import X, Z
 
@@ -185,8 +185,7 @@ def run_vqe_ising(
         "id": str(uuid.uuid4()),
     }
     path = pathlib.Path(results_dir).expanduser().resolve() / f"{record['id']}.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    atomic_write_json(path, record)
     record["artifact_path"] = str(path)
     return record
 

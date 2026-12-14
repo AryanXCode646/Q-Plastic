@@ -8,8 +8,9 @@ from typing import Dict, List, Sequence, Tuple
 
 import numpy as np
 
-from ..backends.reference_backend import _apply_local_gate
+from ..backends.reference_backend import MAX_REFERENCE_QUBITS, _apply_local_gate
 from ..quantum.circuits import GateOp, build_circuit
+from ..quantum.gates import canonical_gate_spec
 from .config import Coupling, ProcessorConfig, Topology
 from .topology import resolve_topology
 from .validation import validate_circuit
@@ -69,19 +70,81 @@ def verify_compilation_equivalence(
     """
     if isinstance(n_qubits, bool) or not isinstance(n_qubits, int) or n_qubits < 1:
         raise ValueError("n_qubits must be a positive integer")
+    if n_qubits > MAX_REFERENCE_QUBITS:
+        raise ValueError(
+            f"Equivalence verification is limited to {MAX_REFERENCE_QUBITS} logical qubits"
+        )
+    if isinstance(atol, bool) or not isinstance(atol, (int, float)):
+        raise ValueError("atol must be a finite non-negative number")
+    atol = float(atol)
+    if not np.isfinite(atol) or atol < 0:
+        raise ValueError("atol must be a finite non-negative number")
     if len(result.initial_layout) != n_qubits or len(result.logical_to_physical) != n_qubits:
         raise ValueError("Compilation layouts must have one entry per logical qubit")
     if (
-        len(set(result.initial_layout)) != n_qubits
+        any(
+            isinstance(q, bool) or not isinstance(q, int) or q < 0
+            for q in (*result.initial_layout, *result.logical_to_physical)
+        )
+        or len(set(result.initial_layout)) != n_qubits
         or len(set(result.logical_to_physical)) != n_qubits
-        or any(q < 0 for q in (*result.initial_layout, *result.logical_to_physical))
     ):
         raise ValueError("Compilation layouts must be injective non-negative physical mappings")
-    if any(q >= 8 for q in (*result.initial_layout, *result.logical_to_physical)):
-        raise ValueError("Equivalence verification is limited to physical qubits 0 through 7")
-    physical_width = max((*result.initial_layout, *result.logical_to_physical)) + 1
-    if physical_width > 8:
-        raise ValueError("Equivalence verification is limited to 8 physical qubits")
+
+    def validate_operations(operations: Sequence[GateOp], width: int, label: str) -> int:
+        declared_width = width
+        for op in operations:
+            if not isinstance(op, GateOp):
+                raise ValueError(f"{label} contains a non-GateOp operation")
+            _, arity, expected_matrix, _ = canonical_gate_spec(op.name, op.params)
+            if len(op.targets) != arity:
+                raise ValueError(f"{label} gate {op.name} has invalid target arity")
+            if any(
+                isinstance(q, bool) or not isinstance(q, int) or q < 0 for q in op.targets
+            ) or len(set(op.targets)) != len(op.targets):
+                raise ValueError(f"{label} gate {op.name} has invalid targets {op.targets}")
+            if max(op.targets) >= width:
+                raise ValueError(f"{label} gate target {max(op.targets)} is outside width {width}")
+            if op.n_qubits is not None:
+                if (
+                    isinstance(op.n_qubits, bool)
+                    or not isinstance(op.n_qubits, int)
+                    or op.n_qubits < 1
+                    or op.n_qubits > MAX_REFERENCE_QUBITS
+                    or (label == "Logical circuit" and op.n_qubits > width)
+                    or max(op.targets) >= op.n_qubits
+                ):
+                    raise ValueError(f"{label} gate {op.name} has an invalid declared width")
+                declared_width = max(declared_width, op.n_qubits)
+            matrix = np.asarray(op.local_matrix, dtype=np.complex128)
+            if (
+                matrix.shape != expected_matrix.shape
+                or not np.all(np.isfinite(matrix))
+                or not np.allclose(matrix, expected_matrix, atol=1e-12, rtol=0.0)
+            ):
+                raise ValueError(f"{label} gate {op.name} has an invalid local matrix")
+        return declared_width
+
+    validate_operations(logical_operations, n_qubits, "Logical circuit")
+    compiled_target_width = max(
+        (max(op.targets) + 1 for op in result.operations if op.targets), default=1
+    )
+    declared_physical_width = validate_operations(
+        result.operations, compiled_target_width, "Compiled circuit"
+    )
+    physical_width = max(
+        max((*result.initial_layout, *result.logical_to_physical)) + 1,
+        declared_physical_width,
+    )
+    if physical_width > MAX_REFERENCE_QUBITS:
+        raise ValueError(
+            f"Equivalence verification is limited to {MAX_REFERENCE_QUBITS} physical qubits"
+        )
+    if any(q >= physical_width for q in (*result.initial_layout, *result.logical_to_physical)):
+        raise ValueError("Compilation layouts contain a qubit outside the physical circuit width")
+    unused = set(range(physical_width)) - set(result.logical_to_physical)
+
+    shared_phase: complex | None = None
 
     for basis in range(1 << n_qubits):
         logical_bits = [(basis >> (n_qubits - 1 - q)) & 1 for q in range(n_qubits)]
@@ -102,7 +165,6 @@ def verify_compilation_equivalence(
         for physical_index, amplitude in enumerate(physical_out):
             bits = [(physical_index >> (physical_width - 1 - q)) & 1 for q in range(physical_width)]
             logical_bits_out = [bits[result.logical_to_physical[q]] for q in range(n_qubits)]
-            unused = set(range(physical_width)) - set(result.logical_to_physical)
             if any(bits[q] for q in unused):
                 if abs(amplitude) > atol:
                     return False
@@ -117,9 +179,14 @@ def verify_compilation_equivalence(
         for op in logical_operations:
             ref = _apply_local_gate(ref.reshape((2,) * n_qubits), op).reshape(-1)
         overlap = np.vdot(ref, logical_out)
-        if abs(overlap) < atol or not np.allclose(
-            logical_out, overlap / abs(overlap) * ref, atol=atol
-        ):
+        if abs(overlap) < atol:
+            return False
+        basis_phase = complex(overlap / abs(overlap))
+        if shared_phase is None:
+            shared_phase = basis_phase
+        elif not np.isclose(basis_phase, shared_phase, atol=atol, rtol=0.0):
+            return False
+        if not np.allclose(logical_out, shared_phase * ref, atol=atol, rtol=0.0):
             return False
     return True
 
@@ -192,7 +259,12 @@ def compile_and_schedule(
             )
         }
     )
-    validate_circuit(operations, logical_cfg, n_qubits=n_qubits)
+    validate_circuit(
+        operations,
+        logical_cfg,
+        n_qubits=n_qubits,
+        physical_layout=initial_layout,
+    )
     if n_qubits > cfg.qubits:
         raise ValueError(
             f"Circuit has {n_qubits} logical qubits but processor has {cfg.qubits} physical qubits"
@@ -210,9 +282,23 @@ def compile_and_schedule(
     swap_count = 0
     for op in operations:
         if len(op.targets) == 1:
-            physical.append(
-                build_circuit([(op.name, (layout[op.targets[0]],), op.params)], cfg.qubits)[0]
+            physical_qubit = layout[op.targets[0]]
+            properties = next(
+                (item for item in cfg.processor.qubit_properties if item.qubit == physical_qubit),
+                None,
             )
+            gate_name = op.name.upper()
+            gate_name = {"ID": "I", "CX": "CNOT"}.get(gate_name, gate_name)
+            if (
+                properties
+                and properties.available_gates
+                and gate_name not in properties.available_gates
+            ):
+                raise ValueError(
+                    f"Single-qubit gate '{gate_name}' is not available on physical qubit "
+                    f"{physical_qubit} of processor '{cfg.name}'"
+                )
+            physical.append(build_circuit([(op.name, (physical_qubit,), op.params)], cfg.qubits)[0])
             continue
         logical_a, logical_b = op.targets
         a, b = layout[logical_a], layout[logical_b]

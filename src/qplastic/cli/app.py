@@ -12,6 +12,7 @@ import typer
 
 from ..backends.aer_backend import execute_circuit
 from ..backends.reference_backend import execute_reference
+from ..core.json_io import atomic_write_json
 from ..core.resource_limits import estimate_memory, get_memory_diagnostics
 from ..experiments.definitions import bell_state_circuit
 from ..experiments.qaoa import run_qaoa_maxcut
@@ -409,10 +410,7 @@ def circuit_compile(
             "verification": "exhaustive computational-basis inputs up to global phase",
         }
         destination = Path(output).expanduser().resolve()
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(
-            json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
+        atomic_write_json(destination, report)
         report["artifact_path"] = str(destination)
     except (FileNotFoundError, ValueError, OSError, MemoryError) as exc:
         typer.secho(f"Compilation failed: {exc}", fg=typer.colors.RED, err=True)

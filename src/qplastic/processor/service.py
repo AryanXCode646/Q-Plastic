@@ -45,7 +45,7 @@ class ProcessorExecutionResult:
     counts: Optional[Dict[str, int]]
     statevector: Optional[np.ndarray]
     density_matrix: Optional[np.ndarray] = None
-    noise_enabled: bool = False
+    noise_enabled: Optional[bool] = False
     transpiled_gate_counts: Optional[Dict[str, int]] = None
     density_validation: Optional[Dict[str, Any]] = None
     noise_provenance: Optional[CircuitNoiseProvenance] = None
@@ -170,6 +170,8 @@ class ProcessorService:
                     noisy_res.transpiled_gate_counts,
                     meas_list,
                     raw_noise_model=aer_noise_model if noise_cfg is None else None,
+                    transpiled_operations=noisy_res.transpiled_operations,
+                    device_noise_metadata=device_noise_metadata,
                 )
                 return ProcessorExecutionResult(
                     processor_name=self._config.name,
@@ -197,6 +199,8 @@ class ProcessorService:
                 noise_details,
                 None,
                 meas_list,
+                raw_noise_model=aer_noise_model if noise_cfg is None else None,
+                device_noise_metadata=device_noise_metadata,
             )
             return ProcessorExecutionResult(
                 processor_name=self._config.name,
@@ -225,6 +229,8 @@ class ProcessorService:
                 noise_details,
                 None,
                 meas_list,
+                raw_noise_model=aer_noise_model if noise_cfg is None else None,
+                device_noise_metadata=device_noise_metadata,
             )
             return ProcessorExecutionResult(
                 processor_name=self._config.name,

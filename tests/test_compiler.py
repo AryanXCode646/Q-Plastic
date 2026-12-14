@@ -50,6 +50,18 @@ def test_routes_nonlocal_gate_and_schedules_with_declared_durations() -> None:
     assert all(item.end_s > item.start_s for item in result.schedule)
     assert verify_compilation_equivalence(logical, result, n_qubits=3)
 
+    restricted_data = cfg.model_dump(mode="python")
+    restricted_data["processor"]["gate_set"]["single_qubit"] = ["h", "x"]
+    restricted_data["processor"]["qubit_properties"][0]["available_gates"] = ["h"]
+    restricted_data["processor"]["qubit_properties"][1]["available_gates"] = ["x"]
+    restricted_data["processor"]["qubit_properties"][2]["available_gates"] = ["h", "x"]
+    restricted = ProcessorConfig.model_validate(restricted_data)
+    remapped_single_gate = build_circuit(
+        [("H", (0,), ()), ("CNOT", (0, 2), ()), ("H", (0,), ())], 3
+    )
+    with pytest.raises(ValueError, match="not available on physical qubit 1"):
+        compile_and_schedule(remapped_single_gate, restricted, n_qubits=3)
+
 
 def test_directed_swap_links_are_traversable_but_cnot_direction_is_preserved() -> None:
     cfg = ProcessorConfig.model_validate(
@@ -189,3 +201,52 @@ def test_scheduler_serializes_operations_sharing_declared_control_group() -> Non
     parallel = compile_and_schedule(logical, parallel_cfg, n_qubits=2)
     assert [item.start_s for item in parallel.schedule] == pytest.approx([0.0, 0.0])
     assert [item.control_group for item in parallel.schedule] == [None, None]
+
+
+def test_equivalence_rejects_basis_dependent_phase() -> None:
+    from qplastic.processor.compiler import CompilationResult
+
+    kwargs = {
+        "logical_to_physical": (0,),
+        "initial_layout": (0,),
+        "swap_count": 0,
+        "schedule": (),
+        "makespan_s": 0.0,
+        "original_gate_count": 0,
+        "compiled_gate_count": 0,
+        "original_depth": 0,
+        "compiled_depth": 0,
+        "single_qubit_gate_count": 0,
+        "two_qubit_gate_count": 0,
+        "added_gate_overhead": 0,
+        "routing_strategy": "test",
+    }
+    identity = CompilationResult(operations=(), **kwargs)  # type: ignore[arg-type]
+    phase = CompilationResult(
+        operations=tuple(build_circuit([("Z", (0,), ())], 1)),
+        **kwargs,  # type: ignore[arg-type]
+    )
+    assert verify_compilation_equivalence([], identity, n_qubits=1)
+    assert not verify_compilation_equivalence([], phase, n_qubits=1)
+
+
+def test_equivalence_rejects_leakage_on_unused_physical_qubit() -> None:
+    from qplastic.processor.compiler import CompilationResult
+
+    result = CompilationResult(
+        operations=tuple(build_circuit([("X", (1,), ())], 2)),
+        logical_to_physical=(0,),
+        initial_layout=(0,),
+        swap_count=0,
+        schedule=(),
+        makespan_s=0.0,
+        original_gate_count=0,
+        compiled_gate_count=1,
+        original_depth=0,
+        compiled_depth=1,
+        single_qubit_gate_count=1,
+        two_qubit_gate_count=0,
+        added_gate_overhead=1,
+        routing_strategy="test",
+    )
+    assert not verify_compilation_equivalence([], result, n_qubits=1)
