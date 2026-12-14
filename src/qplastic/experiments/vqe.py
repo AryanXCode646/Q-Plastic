@@ -13,6 +13,7 @@ from scipy.optimize import minimize
 
 from ..backends.reference_backend import MAX_REFERENCE_QUBITS, execute_reference
 from ..core.json_io import atomic_write_json
+from ..core.resource_limits import check_array_allocation, check_memory
 from ..quantum.circuits import GateOp, build_circuit
 from ..quantum.gates import X, Z
 
@@ -23,6 +24,7 @@ def ising_hamiltonian(
     """Build H = -J sum_(i,j) ZiZj - h sum_i Xi in canonical big-endian order."""
     if isinstance(n_qubits, bool) or not isinstance(n_qubits, int) or not 1 <= n_qubits <= 8:
         raise ValueError("VQE exact reference supports between 1 and 8 qubits")
+    check_memory(n_qubits, method="density")
     if (
         isinstance(coupling, bool)
         or isinstance(field, bool)
@@ -60,9 +62,19 @@ def ising_hamiltonian(
 
 def variational_circuit(n_qubits: int, layers: int, parameters: Sequence[float]) -> list[GateOp]:
     """Hardware-efficient RY/RZ layers joined by a nearest-neighbor CNOT chain."""
+    if isinstance(n_qubits, bool) or not isinstance(n_qubits, int) or not 1 <= n_qubits <= 8:
+        raise ValueError("Variational reference circuit supports between 1 and 8 qubits")
+    if isinstance(layers, bool) or not isinstance(layers, int) or layers < 1:
+        raise ValueError("layers must be a positive integer")
     expected = 2 * n_qubits * layers
     if len(parameters) != expected:
         raise ValueError(f"Expected {expected} ansatz parameters, received {len(parameters)}")
+    operation_count = layers * (3 * n_qubits - 1)
+    check_array_allocation(
+        operation_count * 512,
+        label="VQE circuit construction",
+        workspace_multiplier=1.0,
+    )
     seq: list[tuple[str, tuple[int, ...], tuple[float, ...]]] = []
     offset = 0
     for _ in range(layers):
@@ -90,14 +102,26 @@ def run_vqe_ising(
     results_dir: str | pathlib.Path = "results/vqe",
 ) -> Dict[str, Any]:
     """Optimize a variational state and persist energy and exact-reference metrics."""
-    if n_qubits > MAX_REFERENCE_QUBITS:
+    if (
+        isinstance(n_qubits, bool)
+        or not isinstance(n_qubits, int)
+        or not 1 <= n_qubits <= MAX_REFERENCE_QUBITS
+    ):
         raise ValueError(f"Reference VQE backend supports at most {MAX_REFERENCE_QUBITS} qubits")
     if isinstance(layers, bool) or not isinstance(layers, int) or layers < 1:
         raise ValueError("layers must be a positive integer")
     if isinstance(maxiter, bool) or not isinstance(maxiter, int) or maxiter < 1:
         raise ValueError("maxiter must be a positive integer")
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError("seed must be a non-negative integer")
     if shots is not None and (isinstance(shots, bool) or not isinstance(shots, int) or shots < 1):
         raise ValueError("shots must be a positive integer when supplied")
+    parameter_dimension = 2 * n_qubits * layers
+    check_array_allocation(
+        parameter_dimension**2 * 128 + parameter_dimension * maxiter * 16,
+        label="VQE optimizer workspace",
+        workspace_multiplier=1.0,
+    )
     graph = tuple(edges)
     hamiltonian = ising_hamiltonian(n_qubits, graph, coupling=coupling, field=field)
     exact_energies, exact_states = eigh(hamiltonian)

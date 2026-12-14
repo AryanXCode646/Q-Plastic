@@ -76,6 +76,58 @@ def test_normalization_and_probabilities_are_stable_for_large_finite_amplitudes(
     assert np.allclose(probability_distribution(large), [0.5, 0.5])
 
 
+def test_state_comparison_uses_absolute_tolerance_and_global_phase() -> None:
+    reference = np.array([1.0, 0.0], dtype=np.complex128)
+    assert state_equal(reference, np.array([1.0 + 0.5e-6, 0.0]), atol=1e-6)
+    assert not state_equal(reference, np.array([1.0 + 2e-6, 0.0]), atol=1e-6)
+    assert not state_equal(reference, np.array([1.0 + 1e-8, 0.0]), atol=0.0)
+    assert state_equal(reference, np.exp(0.71j) * reference, atol=0.0)
+
+
+def test_expectation_value_uses_requested_norm_and_absolute_hermiticity_tolerance() -> None:
+    state = np.array([1.0, 0.0], dtype=np.complex128)
+    with pytest.raises(ValueError, match="normalized"):
+        expectation_value(np.array([1.0 + 5e-8, 0.0]), Z, atol=1e-10)
+    slight_hermitian_error = np.array([[1.0, 0.0], [0.5e-10, 2.0]], dtype=np.complex128)
+    assert expectation_value(state, slight_hermitian_error, atol=1e-10) == pytest.approx(1.0)
+    large_operator = np.diag([1e8 + 0j, 1e8 + 1e-4j]).astype(np.complex128)
+    with pytest.raises(ValueError, match="Hermitian"):
+        expectation_value(state, large_operator, atol=1e-9)
+    normalized_roundoff = np.array([1 / math.sqrt(2), 1 / math.sqrt(2)], dtype=np.complex128)
+    assert expectation_value(normalized_roundoff, Z, atol=0.0) == pytest.approx(0.0, abs=1e-15)
+
+
+def test_state_utilities_preflight_before_complex_conversion(monkeypatch) -> None:
+    import qplastic.quantum.states as states
+
+    calls = []
+
+    def observe_preflight(n_bytes: int, **kwargs) -> None:
+        calls.append((n_bytes, kwargs.get("label")))
+        raise MemoryError("preflight sentinel")
+
+    monkeypatch.setattr(states, "check_array_allocation", observe_preflight)
+    with pytest.raises(MemoryError, match="preflight sentinel"):
+        normalize(np.array([1.0, 0.0], dtype=np.float32))
+    assert calls[-1][1] == "normalize"
+    with pytest.raises(MemoryError, match="preflight sentinel"):
+        probability_distribution(np.array([1.0, 0.0], dtype=np.float32))
+    with pytest.raises(MemoryError, match="preflight sentinel"):
+        expectation_value(np.array([1.0, 0.0]), np.eye(2, dtype=np.float32))
+
+
+def test_expectation_dimension_validation_precedes_preflight(monkeypatch) -> None:
+    import qplastic.quantum.states as states
+
+    monkeypatch.setattr(
+        states,
+        "check_array_allocation",
+        lambda *args, **kwargs: pytest.fail("preflight should follow shape validation"),
+    )
+    with pytest.raises(ValueError, match="Statevector must be 1D"):
+        expectation_value(np.ones((2, 1)), np.eye(2))
+
+
 def test_entanglement_concurrence_and_reduced_purity() -> None:
     # Product state |00> -> concurrence = 0, reduced purity = 1
     prod = basis_state("00")

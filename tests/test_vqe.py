@@ -24,6 +24,8 @@ def test_ising_hamiltonian_rejects_invalid_edges() -> None:
         ising_hamiltonian(2, [(0, 2)], coupling=1, field=1)
     with pytest.raises(ValueError, match="shots must be a positive integer"):
         run_vqe_ising(1, [], shots=True)
+    with pytest.raises(ValueError, match="non-negative integer"):
+        run_vqe_ising(1, [], seed=True)
 
 
 def test_vqe_shot_mode_reports_per_term_uncertainty_and_exact_energy(tmp_path) -> None:

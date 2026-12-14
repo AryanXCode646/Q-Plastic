@@ -35,4 +35,4 @@ Q-Plastic is organized as a Python `src/`-layout package (`src/qplastic/`) with 
   - `runner.py`: `run_experiment`, `list_experiments`, `show_experiment` with atomic JSON persistence (`tempfile.mkstemp` + `os.replace`).
   - `qaoa.py` and `vqe.py`: reproducible small-system optimization workloads with exact classical references.
 - `src/qplastic/cli/`:
-  - `app.py`: Typer CLI (`doctor`, `processor validate`, `experiment run|list|show`).
+  - `app.py`: Typer commands: `doctor`; `processor validate|characterize|compare-calibration|inspect`; `circuit validate|compile|assess|run`; `experiment run|list|show|replay`; and `workload qaoa-maxcut|vqe-ising|compare-circuit|sensitivity`.
