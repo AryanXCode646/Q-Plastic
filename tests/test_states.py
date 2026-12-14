@@ -69,6 +69,13 @@ def test_probabilities_and_expectation_values() -> None:
     assert np.isclose(expectation_value(plus, Z), 0.0)
 
 
+def test_normalization_and_probabilities_are_stable_for_large_finite_amplitudes() -> None:
+    large = np.array([1e308, 1e308], dtype=np.complex128)
+    normalized = normalize(large)
+    assert np.allclose(normalized, [1 / math.sqrt(2), 1 / math.sqrt(2)])
+    assert np.allclose(probability_distribution(large), [0.5, 0.5])
+
+
 def test_entanglement_concurrence_and_reduced_purity() -> None:
     # Product state |00> -> concurrence = 0, reduced purity = 1
     prod = basis_state("00")

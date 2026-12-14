@@ -34,6 +34,13 @@ ProcessorModelType = Literal["ideal_logical", "constrained_logical", "noisy_logi
 ProvenanceKind = Literal["ASSUMED", "SYNTHETIC", "IMPORTED_CALIBRATION", "MEASURED"]
 
 
+def _reject_boolean_numeric(value: object, label: str) -> object:
+    """Reject booleans before Pydantic coerces them to numeric values."""
+    if isinstance(value, bool):
+        raise ValueError(f"{label} must be numeric, not bool")
+    return value
+
+
 class ParameterProvenance(BaseModel):
     """Traceable source and optional absolute uncertainty bounds for a device parameter."""
 
@@ -51,6 +58,18 @@ class ParameterProvenance(BaseModel):
     uncertainty_by_parameter: Dict[str, float] = Field(default_factory=dict)
     notes: Optional[str] = None
     validation_status: Optional[str] = None
+
+    @field_validator("uncertainty", mode="before")
+    @classmethod
+    def uncertainty_is_not_boolean(cls, value: object) -> object:
+        return _reject_boolean_numeric(value, "uncertainty")
+
+    @field_validator("uncertainty_by_parameter", mode="before")
+    @classmethod
+    def mapped_uncertainties_are_not_boolean(cls, value: object) -> object:
+        if isinstance(value, dict) and any(isinstance(item, bool) for item in value.values()):
+            raise ValueError("uncertainty_by_parameter values must be numeric, not bool")
+        return value
 
     @model_validator(mode="after")
     def measured_requires_source(self) -> "ParameterProvenance":
@@ -94,6 +113,11 @@ class GateCalibration(BaseModel):
     control_group: Optional[str] = None
     provenance: Optional[ParameterProvenance] = None
     provenance_by_parameter: Dict[str, ParameterProvenance] = Field(default_factory=dict)
+
+    @field_validator("error_probability", "duration_s", mode="before")
+    @classmethod
+    def numeric_calibrations_are_not_boolean(cls, value: object) -> object:
+        return _reject_boolean_numeric(value, "Gate calibration value")
 
     @field_validator("gate")
     @classmethod
@@ -151,6 +175,20 @@ class QubitProperties(BaseModel):
     provenance: Optional[ParameterProvenance] = None
     provenance_by_parameter: Dict[str, ParameterProvenance] = Field(default_factory=dict)
     metadata: Dict[str, str] = Field(default_factory=dict)
+
+    @field_validator(
+        "t1_s",
+        "t2_s",
+        "readout_p01",
+        "readout_p10",
+        "single_qubit_error",
+        "single_qubit_duration_s",
+        "frequency_hz",
+        mode="before",
+    )
+    @classmethod
+    def numeric_qubit_values_are_not_boolean(cls, value: object) -> object:
+        return _reject_boolean_numeric(value, "Qubit parameter")
 
     @field_validator("available_gates")
     @classmethod
@@ -239,6 +277,11 @@ class CouplerProperties(BaseModel):
     provenance: Optional[ParameterProvenance] = None
     provenance_by_parameter: Dict[str, ParameterProvenance] = Field(default_factory=dict)
     metadata: Dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("gate_error", "duration_s", mode="before")
+    @classmethod
+    def numeric_coupler_values_are_not_boolean(cls, value: object) -> object:
+        return _reject_boolean_numeric(value, "Coupler parameter")
 
     @model_validator(mode="after")
     def quantitative_values_require_provenance(self) -> "CouplerProperties":

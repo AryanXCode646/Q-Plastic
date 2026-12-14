@@ -25,6 +25,7 @@ from qplastic.noise import (
 )
 from qplastic.noise.validation import estimate_density_validation_bytes
 from qplastic.processor import ProcessorConfig, ProcessorService
+from qplastic.processor.config import GateCalibration, ParameterProvenance
 from qplastic.quantum.circuit_io import CircuitSpec
 from qplastic.quantum.circuits import GateOp, build_circuit
 from qplastic.quantum.gates import (
@@ -438,6 +439,54 @@ def test_readout_only_no_measurements_provenance() -> None:
     assert prov.readout_noise_applied is False
     assert prov.noise_applied_to_circuit is False
     assert prov.skipped_channels["readout"] == "no_measurements"
+
+
+def test_noise_provenance_matches_physical_operands() -> None:
+    from qiskit_aer.noise import NoiseModel, depolarizing_error
+
+    model = NoiseModel()
+    model.add_quantum_error(depolarizing_error(0.2, 1), "x", [1])
+    off_target = evaluate_circuit_noise_provenance(
+        None,
+        None,
+        {"x": 1},
+        [0],
+        raw_noise_model=model,
+        transpiled_operations=[("x", (0,))],
+    )
+    on_target = evaluate_circuit_noise_provenance(
+        None,
+        None,
+        {"x": 1},
+        [1],
+        raw_noise_model=model,
+        transpiled_operations=[("x", (1,))],
+    )
+    assert off_target.noise_applied_to_circuit is False
+    assert off_target.unmatched_channel_targets[0]["qubits"] == [1]
+    assert on_target.noise_applied_to_circuit is True
+    assert on_target.matched_channel_targets[0]["qubits"] == [1]
+
+
+def test_targeted_noise_provenance_is_unknown_without_operand_trace() -> None:
+    from qiskit_aer.noise import NoiseModel, depolarizing_error
+
+    model = NoiseModel()
+    model.add_quantum_error(depolarizing_error(0.2, 1), "x", [1])
+    result = evaluate_circuit_noise_provenance(None, None, {"x": 1}, [0], raw_noise_model=model)
+    assert result.physical_operand_matching_reliable is False
+    assert result.noise_applied_to_circuit is None
+
+
+def test_configuration_rejects_boolean_numeric_values() -> None:
+    with pytest.raises(ValidationError, match="not bool"):
+        ParameterProvenance(kind="SYNTHETIC", uncertainty=True)
+    with pytest.raises(ValidationError, match="not bool"):
+        ParameterProvenance(kind="SYNTHETIC", uncertainty_by_parameter={"error": True})
+    with pytest.raises(ValidationError, match="not bool"):
+        GateCalibration(gate="x", error_probability=True)
+    with pytest.raises(ValidationError, match="not bool"):
+        GateCalibration(gate="x", duration_s=True)
 
 
 # ---------------------------------------------------------------------------

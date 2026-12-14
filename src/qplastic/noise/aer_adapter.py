@@ -146,9 +146,11 @@ class CircuitNoiseProvenance:
     noise_profile_enabled: bool
     noise_configured_nonzero: bool
     noise_model_constructed: bool
-    noise_applied_to_circuit: bool
+    noise_applied_to_circuit: Optional[bool]
     noise_skipped_reason: Optional[str]
-    readout_noise_applied: bool
+    readout_noise_applied: Optional[bool]
+    physical_operand_matching_reliable: Optional[bool]
+    readout_matching_reliable: Optional[bool]
     _configured_target_instructions: Tuple[Tuple[str, Tuple[str, ...]], ...]
     _transpiled_instructions: Tuple[Tuple[str, int], ...]
     _aer_noise_instructions: Tuple[str, ...]
@@ -157,6 +159,12 @@ class CircuitNoiseProvenance:
     _effective_channels: Tuple[str, ...]
     _skipped_channels: Tuple[Tuple[str, str], ...]
     _readout_measured_qubits: Tuple[int, ...]
+    _executed_physical_operations: Tuple[Tuple[str, Tuple[int, ...]], ...]
+    _matched_channel_targets: Tuple[Tuple[str, str, Tuple[int, ...], str], ...]
+    _unmatched_channel_targets: Tuple[Tuple[str, str, Tuple[int, ...], str], ...]
+    _actual_measured_physical_qubits: Optional[Tuple[int, ...]]
+    _matched_readout_qubits: Tuple[int, ...]
+    _unmatched_readout_qubits: Tuple[int, ...]
 
     def __init__(
         self,
@@ -172,18 +180,40 @@ class CircuitNoiseProvenance:
         unmatched_target_instructions: Dict[str, List[str]],
         effective_channels: Sequence[str],
         skipped_channels: Dict[str, str],
-        noise_applied_to_circuit: bool,
+        noise_applied_to_circuit: Optional[bool],
         noise_skipped_reason: Optional[str],
-        readout_noise_applied: bool,
+        readout_noise_applied: Optional[bool],
         readout_measured_qubits: Sequence[int],
+        physical_operand_matching_reliable: Optional[bool] = None,
+        readout_matching_reliable: Optional[bool] = None,
+        executed_physical_operations: Sequence[Tuple[str, Sequence[int]]] = (),
+        matched_channel_targets: Sequence[Tuple[str, str, Sequence[int], str]] = (),
+        unmatched_channel_targets: Sequence[Tuple[str, str, Sequence[int], str]] = (),
+        actual_measured_physical_qubits: Optional[Sequence[int]] = None,
+        matched_readout_qubits: Sequence[int] = (),
+        unmatched_readout_qubits: Sequence[int] = (),
     ) -> None:
         object.__setattr__(self, "noise_requested", bool(noise_requested))
         object.__setattr__(self, "noise_profile_enabled", bool(noise_profile_enabled))
         object.__setattr__(self, "noise_configured_nonzero", bool(noise_configured_nonzero))
         object.__setattr__(self, "noise_model_constructed", bool(noise_model_constructed))
-        object.__setattr__(self, "noise_applied_to_circuit", bool(noise_applied_to_circuit))
+        object.__setattr__(
+            self,
+            "noise_applied_to_circuit",
+            None if noise_applied_to_circuit is None else bool(noise_applied_to_circuit),
+        )
         object.__setattr__(self, "noise_skipped_reason", noise_skipped_reason)
-        object.__setattr__(self, "readout_noise_applied", bool(readout_noise_applied))
+        object.__setattr__(
+            self,
+            "readout_noise_applied",
+            None if readout_noise_applied is None else bool(readout_noise_applied),
+        )
+        object.__setattr__(
+            self,
+            "physical_operand_matching_reliable",
+            physical_operand_matching_reliable,
+        )
+        object.__setattr__(self, "readout_matching_reliable", readout_matching_reliable)
         object.__setattr__(
             self,
             "_configured_target_instructions",
@@ -218,6 +248,39 @@ class CircuitNoiseProvenance:
         object.__setattr__(
             self, "_readout_measured_qubits", tuple(int(q) for q in readout_measured_qubits)
         )
+        object.__setattr__(
+            self,
+            "_executed_physical_operations",
+            tuple(
+                (str(name), tuple(int(q) for q in qubits))
+                for name, qubits in executed_physical_operations
+            ),
+        )
+        for field_name, records in (
+            ("_matched_channel_targets", matched_channel_targets),
+            ("_unmatched_channel_targets", unmatched_channel_targets),
+        ):
+            object.__setattr__(
+                self,
+                field_name,
+                tuple(
+                    (str(channel), str(instruction), tuple(int(q) for q in qubits), str(kind))
+                    for channel, instruction, qubits, kind in records
+                ),
+            )
+        object.__setattr__(
+            self,
+            "_actual_measured_physical_qubits",
+            None
+            if actual_measured_physical_qubits is None
+            else tuple(int(q) for q in actual_measured_physical_qubits),
+        )
+        object.__setattr__(
+            self, "_matched_readout_qubits", tuple(int(q) for q in matched_readout_qubits)
+        )
+        object.__setattr__(
+            self, "_unmatched_readout_qubits", tuple(int(q) for q in unmatched_readout_qubits)
+        )
 
     @property
     def configured_target_instructions(self) -> Dict[str, List[str]]:
@@ -251,6 +314,43 @@ class CircuitNoiseProvenance:
     def readout_measured_qubits(self) -> List[int]:
         return list(self._readout_measured_qubits)
 
+    @property
+    def executed_physical_operations(self) -> List[Dict[str, Any]]:
+        return [
+            {"instruction": instruction, "qubits": list(qubits)}
+            for instruction, qubits in self._executed_physical_operations
+        ]
+
+    @property
+    def matched_channel_targets(self) -> List[Dict[str, Any]]:
+        return [
+            {"channel": ch, "instruction": inst, "qubits": list(qubits), "error_type": kind}
+            for ch, inst, qubits, kind in self._matched_channel_targets
+        ]
+
+    @property
+    def unmatched_channel_targets(self) -> List[Dict[str, Any]]:
+        return [
+            {"channel": ch, "instruction": inst, "qubits": list(qubits), "error_type": kind}
+            for ch, inst, qubits, kind in self._unmatched_channel_targets
+        ]
+
+    @property
+    def actual_measured_physical_qubits(self) -> Optional[List[int]]:
+        return (
+            None
+            if self._actual_measured_physical_qubits is None
+            else list(self._actual_measured_physical_qubits)
+        )
+
+    @property
+    def matched_readout_qubits(self) -> List[int]:
+        return list(self._matched_readout_qubits)
+
+    @property
+    def unmatched_readout_qubits(self) -> List[int]:
+        return list(self._unmatched_readout_qubits)
+
     def to_metadata(self) -> Dict[str, Any]:
         """Return a JSON-serializable dictionary of circuit-level noise provenance."""
         return {
@@ -269,6 +369,14 @@ class CircuitNoiseProvenance:
             "noise_skipped_reason": self.noise_skipped_reason,
             "readout_noise_applied": self.readout_noise_applied,
             "readout_measured_qubits": self.readout_measured_qubits,
+            "physical_operand_matching_reliable": self.physical_operand_matching_reliable,
+            "readout_matching_reliable": self.readout_matching_reliable,
+            "executed_physical_operations": self.executed_physical_operations,
+            "matched_channel_targets": self.matched_channel_targets,
+            "unmatched_channel_targets": self.unmatched_channel_targets,
+            "actual_measured_physical_qubits": self.actual_measured_physical_qubits,
+            "matched_readout_qubits": self.matched_readout_qubits,
+            "unmatched_readout_qubits": self.unmatched_readout_qubits,
         }
 
 
@@ -714,91 +822,26 @@ def evaluate_circuit_noise_provenance(
     measurements: Optional[Sequence[int]] = None,
     *,
     raw_noise_model: Optional[NoiseModel] = None,
+    transpiled_operations: Optional[Sequence[Tuple[str, Sequence[int]]]] = None,
+    device_noise_metadata: Optional[Dict[str, Any]] = None,
 ) -> CircuitNoiseProvenance:
-    """Authoritative circuit-specific noise provenance evaluator.
+    """Match configured Aer errors against transpiled physical qargs and measurements.
 
-    Evaluates whether configured or raw Aer noise actually applies to the
-    transpiled circuit instructions and selected measurements.
+    Qiskit Aer exposes each error's instruction and optional target qargs through
+    the public ``NoiseModel.to_dict()`` representation. Exact matching also
+    requires the post-transpile operation trace. If either source is unavailable,
+    the affected status is reported as unknown rather than inferred from counts.
     """
     executed_counts: Dict[str, int] = (
         {str(k): int(v) for k, v in transpiled_gate_counts.items() if int(v) > 0}
         if transpiled_gate_counts is not None
         else {}
     )
-    meas_list = list(measurements) if measurements is not None else []
+    meas_list = list(measurements) if measurements is not None else None
     if meas_list and "measure" not in executed_counts:
         executed_counts["measure"] = len(meas_list)
 
-    if noise_cfg is None:
-        if raw_noise_model is None:
-            return CircuitNoiseProvenance(
-                noise_requested=False,
-                noise_profile_enabled=False,
-                noise_configured_nonzero=False,
-                noise_model_constructed=False,
-                configured_target_instructions={},
-                transpiled_instructions=executed_counts,
-                aer_noise_instructions=[],
-                matched_target_instructions={},
-                unmatched_target_instructions={},
-                effective_channels=[],
-                skipped_channels={},
-                noise_applied_to_circuit=False,
-                noise_skipped_reason="no_noise_profile_requested",
-                readout_noise_applied=False,
-                readout_measured_qubits=[],
-            )
-        aer_insts = sorted(str(x) for x in getattr(raw_noise_model, "noise_instructions", ()))
-        aer_inst_set = set(aer_insts)
-        executed_inst_set = set(executed_counts.keys())
-        matched_gate_insts = sorted(
-            inst for inst in aer_inst_set if inst != "measure" and inst in executed_inst_set
-        )
-        unmatched_gate_insts = sorted(
-            inst for inst in aer_inst_set if inst != "measure" and inst not in executed_inst_set
-        )
-        readout_configured = "measure" in aer_inst_set
-        readout_applied = readout_configured and bool(meas_list) and "measure" in executed_inst_set
-        matched_targets: Dict[str, List[str]] = {}
-        unmatched_targets: Dict[str, List[str]] = {}
-        eff_channels: List[str] = []
-        skipped: Dict[str, str] = {}
-        if matched_gate_insts or unmatched_gate_insts:
-            matched_targets["raw_quantum"] = matched_gate_insts
-            unmatched_targets["raw_quantum"] = unmatched_gate_insts
-            if matched_gate_insts:
-                eff_channels.append("raw_quantum")
-            else:
-                skipped["raw_quantum"] = "no_matching_circuit_instructions"
-        if readout_configured:
-            if readout_applied:
-                matched_targets["readout"] = ["measure"]
-                unmatched_targets["readout"] = []
-                eff_channels.append("readout")
-            else:
-                matched_targets["readout"] = []
-                unmatched_targets["readout"] = ["measure"]
-                skipped["readout"] = "no_measurements"
-        noise_applied = bool(eff_channels)
-        return CircuitNoiseProvenance(
-            noise_requested=True,
-            noise_profile_enabled=True,
-            noise_configured_nonzero=bool(aer_insts),
-            noise_model_constructed=bool(aer_insts),
-            configured_target_instructions={"raw_aer_instructions": aer_insts},
-            transpiled_instructions=executed_counts,
-            aer_noise_instructions=aer_insts,
-            matched_target_instructions=matched_targets,
-            unmatched_target_instructions=unmatched_targets,
-            effective_channels=eff_channels,
-            skipped_channels=skipped,
-            noise_applied_to_circuit=noise_applied,
-            noise_skipped_reason=None if noise_applied else "no_matching_circuit_instructions",
-            readout_noise_applied=readout_applied,
-            readout_measured_qubits=meas_list if readout_applied else [],
-        )
-
-    if not noise_cfg.enabled:
+    if noise_cfg is not None and not noise_cfg.enabled:
         return CircuitNoiseProvenance(
             noise_requested=True,
             noise_profile_enabled=False,
@@ -815,83 +858,300 @@ def evaluate_circuit_noise_provenance(
             noise_skipped_reason="noise_profile_disabled",
             readout_noise_applied=False,
             readout_measured_qubits=[],
+            physical_operand_matching_reliable=True,
+            readout_matching_reliable=True,
+            executed_physical_operations=transpiled_operations or (),
+            actual_measured_physical_qubits=meas_list,
         )
-
-    if noise_details is None:
+    if noise_cfg is not None and noise_details is None:
         raise ValueError("noise_details must be provided when noise_cfg is enabled")
 
-    if noise_details.zero_parameter_only or noise_details.noise_model is None:
+    model = (
+        raw_noise_model
+        if noise_cfg is None
+        else (noise_details.noise_model if noise_details is not None else None)
+    )
+    requested = noise_cfg is not None or raw_noise_model is not None
+    profile_enabled = noise_cfg.enabled if noise_cfg is not None else requested
+    if model is None:
+        if noise_details is not None and noise_details.zero_parameter_only:
+            reason = "zero_parameter_only"
+            configured_targets = noise_details.target_instructions
+            skipped = noise_details.skipped_channels
+            requested = True
+            profile_enabled = True
+        elif requested:
+            reason = "noise_model_not_constructed"
+            configured_targets = {}
+            skipped = {}
+        else:
+            reason = "no_noise_profile_requested"
+            configured_targets = {}
+            skipped = {}
         return CircuitNoiseProvenance(
-            noise_requested=True,
-            noise_profile_enabled=True,
+            noise_requested=requested,
+            noise_profile_enabled=profile_enabled,
             noise_configured_nonzero=False,
             noise_model_constructed=False,
-            configured_target_instructions=noise_details.target_instructions,
+            configured_target_instructions=configured_targets,
             transpiled_instructions=executed_counts,
             aer_noise_instructions=[],
             matched_target_instructions={},
             unmatched_target_instructions={},
             effective_channels=[],
-            skipped_channels=noise_details.skipped_channels,
+            skipped_channels=skipped,
             noise_applied_to_circuit=False,
-            noise_skipped_reason="zero_parameter_only",
+            noise_skipped_reason=reason,
             readout_noise_applied=False,
             readout_measured_qubits=[],
+            physical_operand_matching_reliable=True,
+            readout_matching_reliable=True if measurements is not None else None,
+            executed_physical_operations=transpiled_operations or (),
+            actual_measured_physical_qubits=meas_list,
         )
 
-    aer_insts = sorted(str(x) for x in noise_details.noise_model.noise_instructions)
-    aer_inst_set = set(aer_insts)
-    executed_inst_set = set(executed_counts.keys())
-
-    matched_targets = {}
-    unmatched_targets = {}
-    effective_channels: List[str] = []
-    skipped_channels = noise_details.skipped_channels
-    configured_targets: Dict[str, List[str]] = {}
-
-    for ch in noise_details.effective_channels:
-        targets = noise_details.target_instructions.get(ch, [])
-        configured_targets[ch] = targets
-        if ch == "readout":
-            if meas_list and "measure" in executed_inst_set and "measure" in aer_inst_set:
-                matched_targets[ch] = ["measure"]
-                unmatched_targets[ch] = []
-                effective_channels.append(ch)
+    aer_insts = sorted(str(x) for x in model.noise_instructions)
+    configured_targets = noise_details.target_instructions if noise_details is not None else {}
+    device_targets = (device_noise_metadata or {}).get("applied_channels", [])
+    parsed_errors: List[Dict[str, Any]] = []
+    introspection_reliable = True
+    try:
+        model_errors = model.to_dict().get("errors", [])
+        if not isinstance(model_errors, list):
+            raise TypeError("NoiseModel.to_dict()['errors'] is not a list")
+        for index, error in enumerate(model_errors):
+            if not isinstance(error, dict) or not isinstance(error.get("operations"), list):
+                raise TypeError("NoiseModel.to_dict() returned an unsupported error record")
+            error_type = str(error.get("type", "unknown"))
+            raw_qargs = error.get("gate_qubits")
+            targets: List[Optional[Tuple[int, ...]]]
+            if raw_qargs is None:
+                targets = [None]
             else:
-                matched_targets[ch] = []
-                unmatched_targets[ch] = ["measure"]
-                skipped_channels[ch] = "no_measurements"
-            continue
+                targets = []
+                for qargs in raw_qargs:
+                    if not isinstance(qargs, (list, tuple)) or any(
+                        isinstance(q, bool) or not isinstance(q, int) or q < 0 for q in qargs
+                    ):
+                        raise TypeError("NoiseModel.to_dict() returned invalid gate_qubits")
+                    targets.append(tuple(qargs))
+            for operation in error["operations"]:
+                instruction = str(operation).lower()
+                for target in targets:
+                    if instruction == "measure":
+                        channel = "readout"
+                    elif device_targets:
+                        labels = sorted(
+                            {
+                                str(label)
+                                for row in device_targets
+                                if str(row.get("instruction", "")).lower() == instruction
+                                and (target is None or tuple(row.get("qubits", ())) == target)
+                                for label in row.get("channels", ())
+                            }
+                        )
+                        channel = "+".join(labels) if labels else "device_quantum"
+                    elif configured_targets:
+                        labels = sorted(
+                            ch
+                            for ch, instructions in configured_targets.items()
+                            if instruction in {str(item).lower() for item in instructions}
+                        )
+                        channel = "+".join(labels) if labels else "profile_quantum"
+                    else:
+                        channel = "raw_quantum"
+                    parsed_errors.append(
+                        {
+                            "index": index,
+                            "kind": error_type,
+                            "instruction": instruction,
+                            "target": target,
+                            "channel": channel,
+                        }
+                    )
+    except (AttributeError, TypeError, ValueError):
+        introspection_reliable = False
+        parsed_errors = []
 
-        matched = [g for g in targets if g in executed_inst_set and g in aer_inst_set]
-        unmatched = [g for g in targets if g not in matched]
-        matched_targets[ch] = matched
-        unmatched_targets[ch] = unmatched
-        if matched:
-            effective_channels.append(ch)
+    trace_available = transpiled_operations is not None
+    executed_ops: List[Tuple[str, Tuple[int, ...]]] = []
+    if trace_available:
+        for instruction, qargs in transpiled_operations or ():
+            if any(isinstance(q, bool) or not isinstance(q, int) or q < 0 for q in qargs):
+                trace_available = False
+                executed_ops = []
+                break
+            executed_ops.append((str(instruction).lower(), tuple(qargs)))
+
+    quantum_errors = [row for row in parsed_errors if row["instruction"] != "measure"]
+    readout_errors = [row for row in parsed_errors if row["instruction"] == "measure"]
+    quantum_matching_reliable = introspection_reliable and (
+        trace_available or not any(row["target"] is not None for row in quantum_errors)
+    )
+    readout_matching_reliable = introspection_reliable and (
+        measurements is not None or not readout_errors
+    )
+
+    matched_channel_targets: List[Tuple[str, str, Tuple[int, ...], str]] = []
+    unmatched_channel_targets: List[Tuple[str, str, Tuple[int, ...], str]] = []
+    matched_targets: Dict[str, List[str]] = {}
+    unmatched_targets: Dict[str, List[str]] = {}
+    for channel, instructions in configured_targets.items():
+        matched_targets[str(channel)] = []
+        unmatched_targets[str(channel)] = []
+    skipped = noise_details.skipped_channels.copy() if noise_details is not None else {}
+    effective_channels: set[str] = set()
+
+    for row in quantum_errors:
+        target = row["target"]
+        matched_qargs: Tuple[int, ...]
+        if not trace_available:
+            if target is None and int(executed_counts.get(row["instruction"], 0)) > 0:
+                matched = True
+                matched_qargs = ()
+            else:
+                matched = False
+                matched_qargs = ()
         else:
-            skipped_channels[ch] = "no_matching_circuit_instructions"
+            matches = [
+                qargs
+                for instruction, qargs in executed_ops
+                if instruction == row["instruction"] and (target is None or qargs == target)
+            ]
+            matched = bool(matches)
+            matched_qargs = matches[0] if matches else (target or ())
+        record: Tuple[str, str, Tuple[int, ...], str] = (
+            row["channel"],
+            row["instruction"],
+            tuple(matched_qargs),
+            row["kind"],
+        )
+        if matched:
+            matched_channel_targets.append(record)
+            effective_channels.add(row["channel"])
+            matched_targets.setdefault(row["channel"], []).append(row["instruction"])
+        else:
+            unmatched_channel_targets.append(record)
+            unmatched_targets.setdefault(row["channel"], []).append(row["instruction"])
 
-    readout_applied = "readout" in effective_channels
-    noise_applied = len(effective_channels) > 0
-    skipped_reason = None if noise_applied else "no_matching_circuit_instructions"
+    measured = set(meas_list or ())
+    matched_readout_qubits: set[int] = set()
+    unmatched_readout_qubits: set[int] = set()
+    for row in readout_errors:
+        target = row["target"]
+        if meas_list is None:
+            if target is not None:
+                unmatched_readout_qubits.update(target)
+            continue
+        if target is None:
+            matched_readout_qubits.update(measured)
+        elif set(target).issubset(measured):
+            matched_readout_qubits.update(target)
+        else:
+            unmatched_readout_qubits.update(set(target) - measured)
 
+    readout_applied: Optional[bool]
+    if readout_errors and readout_matching_reliable:
+        readout_applied = bool(matched_readout_qubits)
+        for row in readout_errors:
+            target = row["target"]
+            target_qubits = tuple(sorted(measured)) if target is None else target
+            if target is None and measured or target is not None and set(target).issubset(measured):
+                matched_channel_targets.append(
+                    (row["channel"], "measure", target_qubits, row["kind"])
+                )
+                effective_channels.add(row["channel"])
+                matched_targets.setdefault(row["channel"], []).append("measure")
+            else:
+                unmatched_channel_targets.append(
+                    (row["channel"], "measure", tuple(target or ()), row["kind"])
+                )
+                unmatched_targets.setdefault(row["channel"], []).append("measure")
+    elif readout_errors:
+        readout_applied = None
+        for row in readout_errors:
+            unmatched_channel_targets.append(
+                (row["channel"], "measure", tuple(row["target"] or ()), row["kind"])
+            )
+            unmatched_targets.setdefault(row["channel"], []).append("measure")
+    else:
+        readout_applied = False
+
+    for channel, instructions in unmatched_targets.items():
+        if channel not in effective_channels:
+            skipped[channel] = (
+                "no_measurements"
+                if channel == "readout" and measurements is not None and len(measurements) == 0
+                else "physical_operand_matching_unavailable"
+                if (channel == "readout" and not readout_matching_reliable)
+                or (channel != "readout" and not quantum_matching_reliable)
+                else (
+                    "no_matching_circuit_instructions"
+                    if not any(
+                        executed_counts.get(instruction, 0) > 0
+                        for instruction in unmatched_targets[channel]
+                    )
+                    else "no_matching_physical_operations"
+                )
+            )
+    for channel, instructions in matched_targets.items():
+        if instructions and channel in unmatched_targets and unmatched_targets[channel]:
+            skipped[channel] = "partial_physical_operand_match"
+
+    noise_applied: Optional[bool]
+    if effective_channels:
+        noise_applied = True
+    elif quantum_matching_reliable and readout_matching_reliable:
+        noise_applied = False
+    else:
+        noise_applied = None
+
+    if noise_applied is True:
+        skipped_reason = None
+    elif noise_applied is False:
+        reasons = set(skipped.values())
+        skipped_reason = (
+            "no_matching_circuit_instructions"
+            if reasons == {"no_matching_circuit_instructions"}
+            else "no_measurements"
+            if reasons == {"no_measurements"}
+            else "no_matching_physical_operations"
+        )
+    else:
+        skipped_reason = "physical_operand_matching_unavailable"
+
+    if noise_cfg is None:
+        configured_targets = {"raw_aer_instructions": aer_insts}
+    else:
+        configured_targets = noise_details.target_instructions if noise_details else {}
     return CircuitNoiseProvenance(
-        noise_requested=True,
-        noise_profile_enabled=True,
-        noise_configured_nonzero=True,
-        noise_model_constructed=True,
+        noise_requested=requested,
+        noise_profile_enabled=profile_enabled,
+        noise_configured_nonzero=bool(parsed_errors) or bool(aer_insts),
+        noise_model_constructed=bool(aer_insts),
         configured_target_instructions=configured_targets,
         transpiled_instructions=executed_counts,
         aer_noise_instructions=aer_insts,
-        matched_target_instructions=matched_targets,
-        unmatched_target_instructions=unmatched_targets,
-        effective_channels=effective_channels,
-        skipped_channels=skipped_channels,
+        matched_target_instructions={
+            key: sorted(set(value)) for key, value in matched_targets.items()
+        },
+        unmatched_target_instructions={
+            key: sorted(set(value)) for key, value in unmatched_targets.items()
+        },
+        effective_channels=sorted(effective_channels),
+        skipped_channels=skipped,
         noise_applied_to_circuit=noise_applied,
         noise_skipped_reason=skipped_reason,
         readout_noise_applied=readout_applied,
-        readout_measured_qubits=meas_list if readout_applied else [],
+        readout_measured_qubits=sorted(matched_readout_qubits),
+        physical_operand_matching_reliable=quantum_matching_reliable,
+        readout_matching_reliable=readout_matching_reliable,
+        executed_physical_operations=executed_ops,
+        matched_channel_targets=matched_channel_targets,
+        unmatched_channel_targets=unmatched_channel_targets,
+        actual_measured_physical_qubits=meas_list,
+        matched_readout_qubits=sorted(matched_readout_qubits),
+        unmatched_readout_qubits=sorted(unmatched_readout_qubits),
     )
 
 

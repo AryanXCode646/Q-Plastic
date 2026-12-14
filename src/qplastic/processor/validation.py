@@ -76,11 +76,15 @@ def validate_circuit(
     cfg: ProcessorConfig,
     *,
     n_qubits: Optional[int] = None,
+    physical_layout: Optional[Sequence[int]] = None,
 ) -> int:
     """Validate ``gate_ops`` and circuit width against ``cfg`` without mutating ``cfg``.
 
     Enforces ``1 <= n_circuit <= cfg.qubits`` and ``0 <= q < n_circuit`` for all
-    targets, plus gate-set, arity, parameter, matrix, and connectivity rules.
+    targets, plus global and declared per-qubit gate availability, gate-set,
+    arity, parameter, matrix, and connectivity rules. ``physical_layout`` maps
+    logical indices to physical qubits during compilation; omitted means the
+    identity mapping used by direct execution.
     Returns the validated effective circuit width ``n_circuit``.
     """
     couplings = resolve_topology(cfg)
@@ -117,8 +121,19 @@ def validate_circuit(
             f"capacity ({cfg.qubits} qubits)"
         )
 
+    layout = tuple(range(eff_qubits)) if physical_layout is None else tuple(physical_layout)
+    if len(layout) != eff_qubits:
+        raise ValueError("physical_layout must map every circuit qubit to a unique physical qubit")
+    if any(
+        isinstance(q, bool) or not isinstance(q, int) or q < 0 or q >= cfg.qubits for q in layout
+    ):
+        raise ValueError("physical_layout contains an invalid physical qubit")
+    if len(set(layout)) != eff_qubits:
+        raise ValueError("physical_layout must map every circuit qubit to a unique physical qubit")
+
     allowed_single: Set[str] = {_canonical_gate_name(g) for g in cfg.gate_set.single_qubit}
     allowed_two: Set[str] = {_canonical_gate_name(g) for g in cfg.gate_set.two_qubit}
+    qubit_properties = {item.qubit: item for item in cfg.processor.qubit_properties}
 
     for op in gate_ops:
         name = _canonical_gate_name(op.name)
@@ -126,6 +141,13 @@ def validate_circuit(
             if name not in allowed_single:
                 raise ValueError(
                     f"Single-qubit gate '{name}' is not allowed on processor '{cfg.name}'"
+                )
+            physical_qubit = layout[op.targets[0]]
+            properties = qubit_properties.get(physical_qubit)
+            if properties and properties.available_gates and name not in properties.available_gates:
+                raise ValueError(
+                    f"Single-qubit gate '{name}' is not available on physical qubit "
+                    f"{physical_qubit} of processor '{cfg.name}'"
                 )
         elif len(op.targets) == 2:
             if name not in allowed_two:

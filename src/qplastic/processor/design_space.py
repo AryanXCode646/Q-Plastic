@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import pathlib
 import uuid
 from datetime import datetime, timezone
@@ -13,7 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..backends.aer_backend import execute_noisy_circuit, execute_noisy_circuit_state
 from ..backends.reference_backend import MAX_REFERENCE_QUBITS, execute_reference
-from ..noise.aer_adapter import build_device_noise_model
+from ..core.json_io import atomic_write_json
+from ..noise.aer_adapter import build_device_noise_model, evaluate_circuit_noise_provenance
 from ..quantum.circuit_io import CircuitSpec, circuit_spec_to_gate_ops
 from ..quantum.states import probability_distribution
 from .compiler import compile_and_schedule, verify_compilation_equivalence
@@ -361,6 +361,7 @@ def _candidate_report(
     noisy_counts = None
     density_summary = None
     noisy_probability_standard_errors = None
+    noise_provenance = None
     if noise_build.noise_model is not None:
         if spec.measurements is None:
             measured_qubits = list(compilation.logical_to_physical)
@@ -375,6 +376,15 @@ def _candidate_report(
             measurements=measured_qubits,
         )
         noisy_counts = noisy_result.counts
+        noise_provenance = evaluate_circuit_noise_provenance(
+            None,
+            None,
+            noisy_result.transpiled_gate_counts,
+            measured_qubits,
+            raw_noise_model=noise_build.noise_model,
+            transpiled_operations=noisy_result.transpiled_operations,
+            device_noise_metadata=noise_build.metadata,
+        ).to_metadata()
         logical_counts: Dict[str, int] = {}
         for physical_key, count in noisy_counts.items():
             if spec.measurements is None:
@@ -435,6 +445,7 @@ def _candidate_report(
     parameter_uncertainty_bounds = _parameter_uncertainty_bounds(config)
     device_noise_metadata = dict(noise_build.metadata)
     device_noise_metadata["parameter_uncertainty_bounds"] = parameter_uncertainty_bounds
+    device_noise_metadata["circuit_provenance"] = noise_provenance
     device_noise_metadata["uncertainty_interpretation"] = (
         "absolute bounds are reported separately; Aer simulations use nominal parameter values"
     )
@@ -588,8 +599,7 @@ def compare_processor_designs(
         "artifact_path": str(destination),
     }
     report = ComparisonReport.model_validate(report_payload).model_dump(mode="json")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    atomic_write_json(destination, report)
     return report
 
 
@@ -634,8 +644,7 @@ def assess_processor_design(
         "artifact_path": str(destination),
     }
     report = ProcessorAssessmentReport.model_validate(payload).model_dump(mode="json")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    atomic_write_json(destination, report)
     return report
 
 
@@ -949,8 +958,7 @@ def analyze_processor_sensitivity(
         "artifact_path": str(destination),
     }
     report = SensitivityReport.model_validate(report_data).model_dump(mode="json")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    atomic_write_json(destination, report)
     return report
 
 

@@ -35,6 +35,16 @@ def _validate_atol(atol: float) -> float:
     return val
 
 
+def _scale_statevector(arr: np.ndarray) -> tuple[np.ndarray, float, float]:
+    """Scale a finite statevector before norm/probability calculations."""
+    scale = float(max(np.max(np.abs(arr.real)), np.max(np.abs(arr.imag))))
+    if scale == 0.0:
+        return arr, 0.0, 0.0
+    scaled = arr / scale
+    scaled_norm = float(np.sqrt(np.sum(scaled.real * scaled.real + scaled.imag * scaled.imag)))
+    return scaled, scale, scaled_norm
+
+
 def zero_state(n_qubits: int) -> np.ndarray:
     """Return the computational basis state ``|0...0>`` for ``n_qubits``."""
     if isinstance(n_qubits, bool) or not isinstance(n_qubits, int) or n_qubits < 1:
@@ -120,10 +130,11 @@ def normalize(state: np.ndarray) -> np.ndarray:
     arr = _as_finite_complex_array(state, name="statevector")
     if arr.ndim != 1:
         raise ValueError(f"Statevector must be 1D, got shape {arr.shape}")
-    norm = float(np.linalg.norm(arr))
+    scaled, _, norm = _scale_statevector(arr)
     if norm == 0.0:
         raise ValueError("Zero-norm state cannot be normalized")
-    return arr / norm
+    # Normalize the scaled representation to avoid overflow in the raw norm.
+    return scaled / norm
 
 
 def is_normalized(state: np.ndarray, atol: float = 1e-9) -> bool:
@@ -132,7 +143,11 @@ def is_normalized(state: np.ndarray, atol: float = 1e-9) -> bool:
     arr = _as_finite_complex_array(state, name="statevector")
     if arr.ndim != 1:
         raise ValueError(f"Statevector must be 1D, got shape {arr.shape}")
-    return bool(abs(float(np.linalg.norm(arr)) - 1.0) <= tol)
+    _, scale, scaled_norm = _scale_statevector(arr)
+    if scale == 0.0 or scale > 1.0 + tol:
+        return False
+    norm = scale * scaled_norm
+    return bool(abs(norm - 1.0) <= tol)
 
 
 def state_equal(state1: np.ndarray, state2: np.ndarray, atol: float = 1e-9) -> bool:
@@ -163,13 +178,12 @@ def probability_distribution(state: np.ndarray) -> np.ndarray:
     arr = _as_finite_complex_array(state, name="statevector")
     if arr.ndim != 1:
         raise ValueError(f"Statevector must be 1D, got shape {arr.shape}")
-    probs = np.abs(arr) ** 2
-    total = float(probs.sum())
-    if total == 0.0:
+    scaled, scale, scaled_norm = _scale_statevector(arr)
+    if scale == 0.0 or scaled_norm == 0.0:
         raise ValueError("Zero-norm state has no probability distribution")
-    if not np.isclose(total, 1.0):
-        probs = probs / total
-    return probs
+    probs = scaled.real * scaled.real + scaled.imag * scaled.imag
+    total = float(probs.sum())
+    return probs / total
 
 
 def probability_dict(state: np.ndarray, n_qubits: int | None = None) -> dict[str, float]:

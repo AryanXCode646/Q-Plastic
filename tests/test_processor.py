@@ -298,6 +298,29 @@ processor:
         svc.execute(build_circuit([("H", (0,), ())], 2), shots=2000)
 
 
+def test_per_qubit_available_gate_allowlist_uses_physical_layout() -> None:
+    cfg = ProcessorConfig.model_validate(
+        {
+            "schema_version": 1,
+            "processor": {
+                "name": "per-qubit-gates",
+                "model_type": "ideal_logical",
+                "qubits": 2,
+                "qubit_properties": [
+                    {"qubit": 0, "available_gates": ["x"]},
+                    {"qubit": 1, "available_gates": ["h"]},
+                ],
+                "topology": {"type": "fully_connected"},
+                "gate_set": {"single_qubit": ["h", "x"], "two_qubit": []},
+                "simulation": {"default_backend": "reference"},
+            },
+        }
+    )
+    with pytest.raises(ValueError, match="not available on physical qubit 0"):
+        validate_circuit(build_circuit([("H", (0,), ())], 1), cfg)
+    assert validate_circuit(build_circuit([("H", (0,), ())], 1), cfg, physical_layout=(1,)) == 1
+
+
 def test_fully_connected_and_linear_topology_enforcement() -> None:
     lin_cfg = ProcessorConfig.load(REPO_ROOT / "configs" / "processors" / "linear-3q.yaml")
     # CNOT(0, 2) violates linear-3q topology
