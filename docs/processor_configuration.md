@@ -10,7 +10,7 @@ Q-Plastic virtual processors are defined by versioned YAML files (`schema_versio
 - `processor.qubits`: Strict integer $\ge 1$ (booleans rejected).
 - `processor.qubit_ids` *(optional)*: List of unique non-empty strings of length `qubits`.
 - `processor.qubit_properties` *(optional)*: Sparse per-qubit records keyed by integer `qubit`. `t1_s`, `t2_s`, and `single_qubit_duration_s` use seconds; `frequency_hz` uses hertz. Readout values are assignment errors (`p01` means reporting 1 for prepared 0; `p10` means reporting 0 for prepared 1). Missing values stay unknown. `t2_s` must not exceed `2 * t1_s` when both are present.
-- Qubit and coupler `provenance` can be `ASSUMED`, `SYNTHETIC`, `IMPORTED_CALIBRATION`, or `MEASURED`. `MEASURED` requires a traceable `source` and `acquired_at`; a label alone cannot establish measurement evidence. `original_unit`, `imported_at`, `uncertainty`, and `notes` preserve context when available.
+- Qubit and coupler provenance can be `ASSUMED`, `SYNTHETIC`, `IMPORTED_CALIBRATION`, or `MEASURED`. A shared `provenance` applies to all values in a record; optional `provenance_by_parameter` overrides it for named fields. `MEASURED` requires a traceable `source` and timezone-aware ISO-8601 `acquired_at`; a label alone cannot establish measurement evidence. `original_unit`, `converted_unit`, `imported_at`, `uncertainty`, `validation_status`, and `notes` preserve context when available.
 - `processor.topology`:
   - `type`: `line`, `ring`, `fully_connected`, or `custom`.
   - `couplings`: Required for `custom` (forbidden for generated topologies). Each coupling has `qubits: [a, b]` (distinct, in range), `directed: bool`, and `gates: [...]` (unique subset of `gate_set.two_qubit`). Duplicate couplings and self-connections are rejected.
@@ -22,7 +22,7 @@ Q-Plastic virtual processors are defined by versioned YAML files (`schema_versio
   - `default_backend`: `aer` or `reference`.
   - `max_shots` *(optional)*: Positive strict integer.
   - `max_qubits` *(optional)*: Positive strict integer ($\ge \text{qubits}$).
-  - `precision`: `complex128` (only `complex128` is supported end-to-end in VQP 0.2.1).
+  - `precision`: `complex128` (only `complex128` is supported end-to-end in VQP 0.2.2).
 
 ## Topologies & Connectivity
 
@@ -58,9 +58,9 @@ These fields describe a virtual device configuration. They do not claim physical
 
 ## Experimental routing and scheduling API
 
-`qplastic.processor.compile_and_schedule(operations, config, n_qubits=...)` accepts logical `GateOp` operations and emits a physical operation sequence, final logical-to-physical layout, SWAP count, and schedule. Routing uses undirected graph paths and requires native SWAP support on every traversed edge. Durations must be declared for every emitted gate (single-qubit duration on the target qubit; two-qubit duration on the edge); missing duration is an error rather than an invented estimate. The schedule is a deterministic ASAP list schedule with qubits as exclusive resources. Results are simulation planning artifacts, not pulse schedules or hardware instructions.
+`qplastic.processor.compile_and_schedule(operations, config, n_qubits=...)` accepts logical `GateOp` operations and emits a physical operation sequence, final logical-to-physical layout, gate counts, depth, SWAP overhead, routing strategy, and schedule. Routing searches SWAP-capable links and respects directed gate support at the final interaction. Durations must be declared for every emitted gate (single-qubit duration on the target qubit; two-qubit duration on the edge); missing duration is an error rather than an invented estimate. The schedule is a deterministic ASAP list schedule with qubits and couplers as exclusive resources. Results are simulation planning artifacts, not pulse schedules or hardware instructions.
 
-Circuits are validated against $1 \le n_{\text{circuit}} \le n_{\text{processor}}$ and $0 \le q < n_{\text{circuit}}$ without silent gate reversal or automatic SWAP routing: a directed `CNOT` on `[0, 1]` rejects `CNOT(1, 0)`.
+Direct processor execution validates circuits against $1 \le n_{\text{circuit}} \le n_{\text{processor}}$ and $0 \le q < n_{\text{circuit}}$ and rejects topology violations; it does not silently route or reverse CNOT gates. Explicit compilation is available through `qplastic circuit compile` and `compile_and_schedule`. It inserts only native SWAP operations along SWAP-capable links, returns the final logical-to-physical mapping, and requires declared durations to produce a schedule. Directed CNOT reversal remains unsupported and is rejected.
 
 ## Example Configurations (`configs/processors/`)
 

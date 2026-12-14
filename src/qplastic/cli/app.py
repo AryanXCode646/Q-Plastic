@@ -37,7 +37,7 @@ from ..quantum.states import state_equal
 
 app = typer.Typer(
     name="qplastic",
-    help="Q-Plastic VQP 0.2.1 — Configurable Virtual Quantum Processor CLI",
+    help="Q-Plastic VQP 0.2.2 — Configurable Virtual Quantum Processor CLI",
     no_args_is_help=True,
 )
 experiment_app = typer.Typer(
@@ -139,10 +139,25 @@ def processor_validate(
 @processor_app.command("characterize")
 def processor_characterize(
     path: str = typer.Argument(..., help="Path to version-1 calibration YAML"),
+    processor_base: Optional[str] = typer.Option(
+        None, "--processor-base", help="Base processor YAML required for CSV calibration"
+    ),
+    dataset_id: Optional[str] = typer.Option(None, "--dataset-id", help="CSV dataset identifier"),
+    field_map: Optional[str] = typer.Option(
+        None, "--field-map", help="JSON mapping from canonical CSV fields to column names"
+    ),
 ) -> None:
     """Validate imported calibration data and report parameter completeness."""
     try:
-        cfg = load_calibration(path)
+        mapping = json.loads(field_map) if field_map is not None else None
+        if mapping is not None and not isinstance(mapping, dict):
+            raise ValueError("--field-map must be a JSON object")
+        cfg = load_calibration(
+            path,
+            processor_base=processor_base,
+            dataset_id=dataset_id,
+            field_map=mapping,
+        )
         report = characterize_processor(cfg)
     except Exception as exc:
         typer.secho(f"Calibration failed: {exc}", fg=typer.colors.RED, err=True)
@@ -239,12 +254,16 @@ def workload_compare_circuit(
         ..., "--processor", help="Candidate processor YAML; repeat at least twice"
     ),
     output: str = typer.Option("results/design-comparison.json", "--output"),
+    shots: int = typer.Option(4096, "--shots", min=1),
+    seed: Optional[int] = typer.Option(None, "--seed"),
 ) -> None:
     """Compile, schedule, and compare one circuit across virtual processors."""
     try:
         circuit = load_circuit_spec(circuit_path)
         candidates = [ProcessorConfig.load(path) for path in processor]
-        report = compare_processor_designs(circuit, candidates, output_path=output)
+        report = compare_processor_designs(
+            circuit, candidates, output_path=output, shots=shots, seed=seed
+        )
     except (FileNotFoundError, ValueError, OSError, MemoryError) as exc:
         typer.secho(f"Comparison failed: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
@@ -308,6 +327,14 @@ def circuit_compile(
             "initial_layout": list(compiled.initial_layout),
             "logical_to_physical": list(compiled.logical_to_physical),
             "swap_count": compiled.swap_count,
+            "original_gate_count": compiled.original_gate_count,
+            "compiled_gate_count": compiled.compiled_gate_count,
+            "single_qubit_gate_count": compiled.single_qubit_gate_count,
+            "two_qubit_gate_count": compiled.two_qubit_gate_count,
+            "added_gate_overhead": compiled.added_gate_overhead,
+            "original_depth": compiled.original_depth,
+            "compiled_depth": compiled.compiled_depth,
+            "routing_strategy": compiled.routing_strategy,
             "schedule": [
                 {
                     "gate": item.operation.name,

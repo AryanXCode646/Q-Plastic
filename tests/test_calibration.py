@@ -1,7 +1,10 @@
+import json
+from typing import Any, cast
+
 import pytest
 import yaml
 
-from qplastic.processor import characterize_processor, load_calibration
+from qplastic.processor import ProcessorConfig, characterize_processor, load_calibration
 
 
 def _document(provenance: dict[str, str]) -> dict[str, object]:
@@ -43,14 +46,18 @@ def test_calibration_import_tracks_provenance_and_reports_unknowns(tmp_path) -> 
         encoding="utf-8",
     )
     config = load_calibration(path)
-    imported_at = config.processor.qubit_properties[0].provenance.imported_at
+    provenance = config.processor.qubit_properties[0].provenance
+    assert provenance is not None
+    imported_at = provenance.imported_at
     assert imported_at is not None
-    assert config.processor.qubit_properties[0].provenance.source == "lab-export-2026-04:device-api"
-    report = characterize_processor(config)
+    assert provenance.source == "lab-export-2026-04:device-api"
+    report = cast(Any, characterize_processor(config))
     assert report["known_qubit_parameters"] == 2
     assert report["calibrated_edges"] == 1
     assert "qubit[1].t1_s" in report["unknown_parameters"]
-    assert report["provenance_counts"]["IMPORTED_CALIBRATION"] == 2
+    assert report["provenance_counts"]["IMPORTED_CALIBRATION"] == 4
+    assert report["t1_s"]["mean"] == pytest.approx(30e-6)
+    assert report["coupler_gate_error_probability"]["max"] == pytest.approx(0.02)
 
 
 def test_calibration_import_rejects_assumed_measurements(tmp_path) -> None:
@@ -58,3 +65,106 @@ def test_calibration_import_rejects_assumed_measurements(tmp_path) -> None:
     path.write_text(yaml.safe_dump(_document({"kind": "ASSUMED"})), encoding="utf-8")
     with pytest.raises(ValueError, match="must declare IMPORTED_CALIBRATION or MEASURED"):
         load_calibration(path)
+
+
+def test_calibration_json_is_supported(tmp_path) -> None:
+    path = tmp_path / "calibration.json"
+    path.write_text(
+        json.dumps(
+            _document({"kind": "MEASURED", "source": "lab", "acquired_at": "2026-04-03T12:00:00Z"})
+        ),
+        encoding="utf-8",
+    )
+    config = load_calibration(path)
+    assert config.name == "calibrated-line"
+
+
+def test_csv_calibration_uses_explicit_column_mapping_and_converts_units(tmp_path) -> None:
+    base = ProcessorConfig.model_validate(
+        {
+            "schema_version": 1,
+            "processor": {
+                "name": "csv-device",
+                "model_type": "noisy_logical",
+                "qubits": 2,
+                "qubit_properties": [
+                    {
+                        "qubit": 0,
+                        "t1_s": 40e-6,
+                        "frequency_hz": 5.0e9,
+                        "provenance": {"kind": "SYNTHETIC", "source": "base-config"},
+                        "provenance_by_parameter": {
+                            "frequency_hz": {
+                                "kind": "SYNTHETIC",
+                                "source": "base-frequency-source",
+                            }
+                        },
+                    }
+                ],
+                "topology": {
+                    "type": "custom",
+                    "couplings": [
+                        {
+                            "qubits": [0, 1],
+                            "gates": ["cx"],
+                            "properties": {
+                                "gate_error": 0.05,
+                                "duration_s": 300e-9,
+                                "provenance": {"kind": "SYNTHETIC", "source": "base-config"},
+                            },
+                        }
+                    ],
+                },
+                "gate_set": {"single_qubit": ["x"], "two_qubit": ["cx"]},
+                "simulation": {"default_backend": "aer"},
+            },
+        }
+    )
+    csv_path = tmp_path / "calibration.csv"
+    mapping = {
+        "entity": "kind",
+        "identifier": "key",
+        "parameter": "metric",
+        "value": "amount",
+        "unit": "units",
+        "source": "origin",
+        "acquired_at": "collected",
+        "provenance": "trust",
+    }
+    # CSV uses a comma-delimited pair encoded as `0,1`; quote the identifier cell.
+    csv_path.write_text(
+        "kind,key,metric,amount,units,origin,collected,trust\n"
+        "qubit,q0,t1_s,30,us,station-A,2026-04-03T12:00:00Z,MEASURED\n"
+        "qubit,q0,t2_s,20000,ns,station-B,2026-04-04T12:00:00Z,MEASURED\n"
+        'coupler,"0,1",gate_error,2,%,station-A,2026-04-03T12:00:00Z,MEASURED\n'
+        'coupler,"0,1",duration_s,220,ns,station-A,2026-04-03T12:00:00Z,MEASURED\n',
+        encoding="utf-8",
+    )
+    config = load_calibration(
+        csv_path, processor_base=base, dataset_id="csv-2026-04", field_map=mapping
+    )
+    qubit = config.processor.qubit_properties[0]
+    assert qubit.t1_s == pytest.approx(30e-6)
+    assert qubit.t2_s == pytest.approx(20e-6)
+    assert qubit.provenance is not None
+    assert qubit.provenance.source == "base-config"
+    assert qubit.provenance_by_parameter["t1_s"].source == "csv-2026-04:station-A"
+    assert qubit.provenance_by_parameter["t1_s"].original_unit == "us"
+    assert qubit.provenance_by_parameter["t1_s"].imported_at is not None
+    assert qubit.provenance_by_parameter["t2_s"].source == "csv-2026-04:station-B"
+    assert qubit.provenance_by_parameter["t2_s"].original_unit == "ns"
+    assert qubit.provenance_by_parameter["frequency_hz"].source == "base-frequency-source"
+    assert config.processor.topology.couplings is not None
+    edge = config.processor.topology.couplings[0]
+    assert edge.properties is not None
+    assert edge.properties.gate_error == pytest.approx(0.02)
+    assert edge.properties.duration_s == pytest.approx(220e-9)
+    assert edge.properties.provenance is not None
+    assert edge.properties.provenance.source == "base-config"
+    assert edge.properties.provenance_by_parameter["gate_error"].original_unit == "%"
+    characterization = characterize_processor(config)
+    assert characterization["provenance_completeness"] == 1.0
+    provenance_counts = characterization["provenance_counts"]
+    assert isinstance(provenance_counts, dict)
+    assert provenance_counts["MEASURED"] == 4
+    assert provenance_counts["SYNTHETIC"] == 1

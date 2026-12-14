@@ -4,14 +4,47 @@ processor:
   model_type: constrained_logical
   qubits: 3
   qubit_properties:
-    - {qubit: 0, single_qubit_duration_s: 0.00000001, single_qubit_error: 0.001, provenance: {kind: SYNTHETIC}}
-    - {qubit: 1, single_qubit_duration_s: 0.00000001, single_qubit_error: 0.001, provenance: {kind: SYNTHETIC}}
-    - {qubit: 2, single_qubit_duration_s: 0.00000001, single_qubit_error: 0.001, provenance: {kind: SYNTHETIC}}
+    - qubit: 0
+      t1_s: 0.00003
+      t2_s: 0.00002
+      readout_p01: 0.012
+      readout_p10: 0.018
+      single_qubit_duration_s: 0.00000001
+      single_qubit_error: 0.001
+      provenance: {kind: SYNTHETIC, notes: illustrative values only}
+    - qubit: 1
+      t1_s: 0.000025
+      t2_s: 0.000018
+      readout_p01: 0.02
+      readout_p10: 0.015
+      single_qubit_duration_s: 0.000000012
+      single_qubit_error: 0.0015
+      provenance: {kind: SYNTHETIC, notes: illustrative values only}
+    - qubit: 2
+      t1_s: 0.00004
+      t2_s: 0.00003
+      readout_p01: 0.01
+      readout_p10: 0.022
+      single_qubit_duration_s: 0.000000008
+      single_qubit_error: 0.0008
+      provenance: {kind: SYNTHETIC, notes: illustrative values only}
   topology:
     type: custom
     couplings:
-      - {qubits: [0, 1], directed: false, gates: [cx, swap], properties: {duration_s: 0.0000001, gate_error: 0.02, provenance: {kind: SYNTHETIC}}}
-      - {qubits: [1, 2], directed: false, gates: [cx, swap], properties: {duration_s: 0.0000001, gate_error: 0.02, provenance: {kind: SYNTHETIC}}}
+      - qubits: [0, 1]
+        directed: false
+        gates: [cx, swap]
+        properties:
+          duration_s: 0.00000011
+          gate_error: 0.018
+          provenance: {kind: SYNTHETIC, notes: illustrative values only}
+      - qubits: [1, 2]
+        directed: false
+        gates: [cx, swap]
+        properties:
+          duration_s: 0.00000009
+          gate_error: 0.025
+          provenance: {kind: SYNTHETIC, notes: illustrative values only}
   gate_set:
     single_qubit: [h]
     two_qubit: [cx, swap]

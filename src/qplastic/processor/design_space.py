@@ -6,16 +6,94 @@ import json
 import pathlib
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Sequence
+from typing import Any, Dict, Literal, Sequence
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ..backends.aer_backend import execute_noisy_circuit, execute_noisy_circuit_state
 from ..backends.reference_backend import MAX_REFERENCE_QUBITS, execute_reference
+from ..noise.aer_adapter import build_device_noise_model
 from ..quantum.circuit_io import CircuitSpec, circuit_spec_to_gate_ops
 from ..quantum.states import probability_distribution
 from .compiler import compile_and_schedule
 from .config import ProcessorConfig
 from .topology import resolve_topology
+from .validation import validate_execution_limits
+
+
+class CandidateComparison(BaseModel):
+    """Version-1 per-candidate comparison row."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    processor: str
+    processor_config_hash: str
+    status: Literal["ok", "infeasible"]
+    reason: str | None = None
+    model_type: str | None = None
+    physical_qubits: int | None = None
+    logical_qubits: int | None = None
+    gate_count_logical: int | None = None
+    gate_count_physical: int | None = None
+    swap_count: int | None = None
+    logical_to_physical: list[int] | None = None
+    makespan_s: float | None = None
+    ideal_output_probabilities: Dict[str, float] | None = None
+    ideal_measured_probabilities: Dict[str, float] | None = None
+    device_noise: Dict[str, Any] | None = None
+    noisy_output_probabilities: Dict[str, float] | None = None
+    noisy_counts: Dict[str, int] | None = None
+    noisy_density_summary: Dict[str, Any] | None = None
+    noisy_probability_standard_errors: Dict[str, float] | None = None
+    measurements_logical: list[int] | None = None
+    shots: int | None = None
+    seed: int | None = None
+    declared_gate_error_terms: int | None = None
+    unknown_gate_error_terms: int | None = None
+    union_bound_gate_error_budget: float | None = None
+    error_budget_interpretation: str | None = None
+
+    @model_validator(mode="after")
+    def validate_status_fields(self) -> "CandidateComparison":
+        if self.status == "ok":
+            required = (
+                self.model_type,
+                self.physical_qubits,
+                self.logical_qubits,
+                self.gate_count_logical,
+                self.gate_count_physical,
+                self.swap_count,
+                self.logical_to_physical,
+                self.makespan_s,
+                self.ideal_output_probabilities,
+                self.device_noise,
+            )
+            if any(value is None for value in required) or self.reason is not None:
+                raise ValueError(
+                    "Successful candidate rows require compilation and simulation data"
+                )
+        elif not self.reason:
+            raise ValueError("Infeasible candidate rows require a reason")
+        return self
+
+
+class ComparisonReport(BaseModel):
+    """Versioned JSON schema for a reproducible processor comparison."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1]
+    report_type: Literal["processor_design_comparison"]
+    simulation_methodology: Dict[str, str]
+    shots: int = Field(ge=1)
+    seed: int | None
+    id: str
+    timestamp: str
+    workload: Dict[str, Any]
+    candidates: list[CandidateComparison] = Field(min_length=2)
+    notes: str
+    artifact_path: str
 
 
 def _logical_probabilities(
@@ -39,15 +117,82 @@ def _logical_probabilities(
     return result
 
 
-def _candidate_report(spec: CircuitSpec, config: ProcessorConfig) -> Dict[str, Any]:
+def _candidate_report(
+    spec: CircuitSpec,
+    config: ProcessorConfig,
+    *,
+    shots: int,
+    seed: int | None,
+) -> Dict[str, Any]:
     logical_ops = circuit_spec_to_gate_ops(spec)
     if config.qubits > MAX_REFERENCE_QUBITS:
         raise ValueError(
             f"Ideal comparison backend supports at most {MAX_REFERENCE_QUBITS} physical qubits"
         )
+    validate_execution_limits(config, shots=shots, n_qubits=config.qubits)
     compilation = compile_and_schedule(logical_ops, config, n_qubits=spec.n_qubits)
-    state = execute_reference(list(compilation.operations), config.qubits)
-    probabilities = _logical_probabilities(state, config.qubits, compilation.logical_to_physical)
+    ideal_state = execute_reference(list(compilation.operations), config.qubits)
+    ideal_probabilities = _logical_probabilities(
+        ideal_state, config.qubits, compilation.logical_to_physical
+    )
+    measured_logical = (
+        list(spec.measurements) if spec.measurements is not None else list(range(spec.n_qubits))
+    )
+    ideal_measured_probabilities: Dict[str, float] = {}
+    for bitstring, probability in ideal_probabilities.items():
+        measured_key = "".join(bitstring[q] for q in measured_logical)
+        ideal_measured_probabilities[measured_key] = (
+            ideal_measured_probabilities.get(measured_key, 0.0) + probability
+        )
+    ideal_measured_probabilities = dict(sorted(ideal_measured_probabilities.items()))
+    noise_build = build_device_noise_model(config)
+    noisy_probabilities = None
+    noisy_counts = None
+    density_summary = None
+    noisy_probability_standard_errors = None
+    if noise_build.noise_model is not None:
+        if spec.measurements is None:
+            measured_qubits = list(compilation.logical_to_physical)
+        else:
+            measured_qubits = [compilation.logical_to_physical[q] for q in spec.measurements]
+        noisy_result = execute_noisy_circuit(
+            list(compilation.operations),
+            config.qubits,
+            noise_model=noise_build.noise_model,
+            shots=shots,
+            seed=seed,
+            measurements=measured_qubits,
+        )
+        noisy_counts = noisy_result.counts
+        logical_counts: Dict[str, int] = {}
+        for physical_key, count in noisy_counts.items():
+            if spec.measurements is None:
+                logical_key = "".join(
+                    physical_key[compilation.logical_to_physical[q]] for q in range(spec.n_qubits)
+                )
+            else:
+                logical_key = physical_key
+            logical_counts[logical_key] = logical_counts.get(logical_key, 0) + count
+        noisy_counts = dict(sorted(logical_counts.items()))
+        n_measured = len(measured_qubits)
+        noisy_probabilities = {
+            format(index, f"0{n_measured}b"): noisy_counts.get(format(index, f"0{n_measured}b"), 0)
+            / shots
+            for index in range(1 << n_measured)
+        }
+        noisy_probability_standard_errors = {
+            key: float(np.sqrt(value * (1.0 - value) / shots))
+            for key, value in noisy_probabilities.items()
+        }
+        noisy_dm = execute_noisy_circuit_state(
+            list(compilation.operations), config.qubits, noise_model=noise_build.noise_model
+        )
+        density_summary = {
+            "trace": float(np.trace(noisy_dm).real),
+            "purity": float(np.trace(noisy_dm @ noisy_dm).real),
+            "ideal_state_fidelity": float(np.real(np.vdot(ideal_state, noisy_dm @ ideal_state))),
+            "validation": noisy_result.density_validation,
+        }
     qubit_properties = {item.qubit: item for item in config.processor.qubit_properties}
     edge_errors: Dict[tuple[int, int], float | None] = {}
     for edge in resolve_topology(config):
@@ -77,7 +222,18 @@ def _candidate_report(spec: CircuitSpec, config: ProcessorConfig) -> Dict[str, A
         "swap_count": compilation.swap_count,
         "logical_to_physical": list(compilation.logical_to_physical),
         "makespan_s": compilation.makespan_s,
-        "ideal_output_probabilities": probabilities,
+        "ideal_output_probabilities": ideal_probabilities,
+        "ideal_measured_probabilities": ideal_measured_probabilities,
+        "device_noise": noise_build.metadata,
+        "noisy_output_probabilities": noisy_probabilities,
+        "noisy_counts": noisy_counts,
+        "noisy_density_summary": density_summary,
+        "noisy_probability_standard_errors": noisy_probability_standard_errors
+        if noisy_counts is not None
+        else None,
+        "measurements_logical": measured_logical,
+        "shots": shots if noisy_counts is not None else None,
+        "seed": seed if noisy_counts is not None else None,
         "declared_gate_error_terms": len(error_terms),
         "unknown_gate_error_terms": unknown_errors,
         "union_bound_gate_error_budget": min(1.0, float(sum(error_terms)))
@@ -95,17 +251,21 @@ def compare_processor_designs(
     candidates: Sequence[ProcessorConfig],
     *,
     output_path: str | pathlib.Path,
+    shots: int = 4096,
+    seed: int | None = None,
 ) -> Dict[str, Any]:
-    """Compile, schedule, and ideally simulate one workload on candidate devices."""
+    """Compile, schedule, and ideal/noisy simulate one workload on candidate devices."""
     if len(candidates) < 2:
         raise ValueError("At least two processor candidates are required for comparison")
+    if isinstance(shots, bool) or not isinstance(shots, int) or shots < 1:
+        raise ValueError("shots must be a positive integer")
     names = [candidate.name for candidate in candidates]
     if len(set(names)) != len(names):
         raise ValueError("Candidate processor names must be unique")
     rows = []
     for candidate in candidates:
         try:
-            rows.append(_candidate_report(circuit, candidate))
+            rows.append(_candidate_report(circuit, candidate, shots=shots, seed=seed))
         except (ValueError, MemoryError) as exc:
             rows.append(
                 {
@@ -115,9 +275,17 @@ def compare_processor_designs(
                     "reason": str(exc),
                 }
             )
-    report: Dict[str, Any] = {
+    destination = pathlib.Path(output_path).expanduser().resolve()
+    report_payload: Dict[str, Any] = {
         "schema_version": 1,
         "report_type": "processor_design_comparison",
+        "simulation_methodology": {
+            "ideal": "independent NumPy reference statevector",
+            "noisy": "Qiskit Aer density-matrix simulation sampled with the same shots and seed",
+            "device_noise": "per-qubit/per-edge processor parameters; unavailable values omitted",
+        },
+        "shots": shots,
+        "seed": seed,
         "id": str(uuid.uuid4()),
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "workload": {
@@ -130,11 +298,11 @@ def compare_processor_designs(
             "Ideal state probabilities do not include noise. Error-budget values are conservative "
             "sums only when every operation has a declared error; unknown terms remain unestimated."
         ),
+        "artifact_path": str(destination),
     }
-    destination = pathlib.Path(output_path).expanduser().resolve()
+    report = ComparisonReport.model_validate(report_payload).model_dump(mode="json")
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    report["artifact_path"] = str(destination)
     return report
 
 

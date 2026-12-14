@@ -555,38 +555,48 @@ def build_device_noise_model(config: ProcessorConfig) -> DeviceNoiseBuild:
             continue
         gates_2q = [gate.lower() for gate in edge.gates]
         for gate in gates_2q:
-            error = (
+            depolarizing = (
                 depolarizing_error(edge_props.gate_error, 2)
                 if edge_props.gate_error is not None and edge_props.gate_error > 0
                 else None
             )
             q0, q1 = endpoints
-            p0, p1 = qubits.get(q0), qubits.get(q1)
-            if p0 and p1 and p0.t1_s and p0.t2_s and p1.t1_s and p1.t2_s:
-                if edge_props.duration_s is None:
-                    missing.append(f"coupler{endpoints}.duration_s")
-                elif edge_props.duration_s > 0:
-                    # Qiskit local qarg order is least-significant first.
-                    relax0 = thermal_relaxation_error(p0.t1_s, p0.t2_s, edge_props.duration_s)
-                    relax1 = thermal_relaxation_error(p1.t1_s, p1.t2_s, edge_props.duration_s)
-                    error = _compose_error(error, relax1.tensor(relax0))
-            else:
-                for q, item in ((q0, p0), (q1, p1)):
-                    if item is None or item.t1_s is None:
-                        missing.append(f"qubit[{q}].t1_s")
-                    if item is None or item.t2_s is None:
-                        missing.append(f"qubit[{q}].t2_s")
-            if error is not None:
-                qarg_orders = [endpoints]
-                if not edge.directed:
-                    qarg_orders.append((endpoints[1], endpoints[0]))
-                for qargs in qarg_orders:
+            qarg_orders = [endpoints]
+            if not edge.directed:
+                qarg_orders.append((endpoints[1], endpoints[0]))
+            for qargs in qarg_orders:
+                error = depolarizing
+                qfirst, qsecond = (qubits.get(q) for q in qargs)
+                relaxation_known = all(
+                    item is not None and item.t1_s is not None and item.t2_s is not None
+                    for item in (qfirst, qsecond)
+                )
+                if relaxation_known:
+                    if edge_props.duration_s is None:
+                        missing.append(f"coupler{endpoints}.duration_s")
+                    elif edge_props.duration_s > 0:
+                        assert qfirst is not None and qsecond is not None
+                        # Qiskit tensor order follows local qarg order, least-significant first.
+                        relax_first = thermal_relaxation_error(
+                            qfirst.t1_s, qfirst.t2_s, edge_props.duration_s
+                        )
+                        relax_second = thermal_relaxation_error(
+                            qsecond.t1_s, qsecond.t2_s, edge_props.duration_s
+                        )
+                        error = _compose_error(error, relax_second.tensor(relax_first))
+                else:
+                    for q, item in zip(qargs, (qfirst, qsecond)):
+                        if item is None or item.t1_s is None:
+                            missing.append(f"qubit[{q}].t1_s")
+                        if item is None or item.t2_s is None:
+                            missing.append(f"qubit[{q}].t2_s")
+                if error is not None:
                     model.add_quantum_error(error, [gate], list(qargs))
                     applied.append(
                         {
                             "qubits": list(qargs),
                             "instruction": gate,
-                            "channels": _edge_channel_tags(edge_props, p0, p1),
+                            "channels": _edge_channel_tags(edge_props, qfirst, qsecond),
                         }
                     )
         if edge_props.gate_error is None:
@@ -595,11 +605,30 @@ def build_device_noise_model(config: ProcessorConfig) -> DeviceNoiseBuild:
     effective = bool(model.noise_instructions)
     provenance = {}
     for item in config.processor.qubit_properties:
-        if item.provenance:
-            provenance[f"qubit[{item.qubit}]"] = item.provenance.model_dump(mode="json")
+        for parameter in (
+            "t1_s",
+            "t2_s",
+            "readout_p01",
+            "readout_p10",
+            "single_qubit_error",
+            "single_qubit_duration_s",
+            "frequency_hz",
+        ):
+            if getattr(item, parameter) is not None:
+                source = item.provenance_by_parameter.get(parameter, item.provenance)
+                if source is not None:
+                    provenance[f"qubit[{item.qubit}].{parameter}"] = source.model_dump(mode="json")
     for edge in resolve_topology(config):
-        if edge.properties and edge.properties.provenance:
-            provenance[f"coupler{edge.qubits}"] = edge.properties.provenance.model_dump(mode="json")
+        if edge.properties:
+            for parameter in ("gate_error", "duration_s"):
+                if getattr(edge.properties, parameter) is not None:
+                    source = edge.properties.provenance_by_parameter.get(
+                        parameter, edge.properties.provenance
+                    )
+                    if source is not None:
+                        provenance[f"coupler{edge.qubits}.{parameter}"] = source.model_dump(
+                            mode="json"
+                        )
     metadata = {
         "source": "processor_device_model",
         "processor_name": config.name,

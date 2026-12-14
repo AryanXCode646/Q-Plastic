@@ -1,6 +1,7 @@
 """Category A: Processor configuration, topology, validation, and service tests."""
 
 import pathlib
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -76,21 +77,31 @@ def test_heterogeneous_device_parameters_are_optional_and_validated() -> None:
     )
     assert cfg.processor.qubit_properties[0].t1_s == 30e-6
     assert cfg.processor.qubit_properties[1].t1_s is None
-    assert cfg.topology.couplings[0].properties.gate_error == 0.012
+    coupling = cfg.topology.couplings
+    assert coupling is not None and coupling[0].properties is not None
+    assert coupling[0].properties.gate_error == 0.012
 
-    invalid = cfg.to_dict()
+    invalid = cast(Any, cfg.to_dict())
     invalid["processor"]["qubit_properties"][0]["t2_s"] = 61e-6
     with pytest.raises(ValidationError, match="T2 must satisfy"):
         ProcessorConfig.model_validate(invalid)
 
-    invalid = cfg.to_dict()
+    invalid = cast(Any, cfg.to_dict())
     invalid["processor"]["qubit_properties"][0]["provenance"] = {"kind": "MEASURED"}
     with pytest.raises(ValidationError, match="MEASURED provenance"):
         ProcessorConfig.model_validate(invalid)
 
-    invalid = cfg.to_dict()
+    invalid = cast(Any, cfg.to_dict())
     invalid["processor"]["qubit_properties"][0]["provenance"] = None
     with pytest.raises(ValidationError, match="require provenance"):
+        ProcessorConfig.model_validate(invalid)
+
+    invalid["processor"]["qubit_properties"][0]["provenance"] = {
+        "kind": "MEASURED",
+        "source": "dataset",
+        "acquired_at": "not-a-timestamp",
+    }
+    with pytest.raises(ValidationError, match="ISO-8601"):
         ProcessorConfig.model_validate(invalid)
 
 

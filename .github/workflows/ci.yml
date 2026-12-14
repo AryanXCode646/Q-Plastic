@@ -44,18 +44,24 @@ jobs:
         run: |
           uv run mypy src tests
 
+      - name: Dependency security audit
+        run: uv run pip-audit --desc
+
       - name: Run test suite (pytest)
         run: |
           mkdir -p test-results
-          uv run pytest -v --junitxml="test-results/junit-${{ matrix.python-version }}.xml"
+          uv run pytest -v --cov=qplastic \
+            --cov-report=term-missing \
+            --cov-report="xml:test-results/coverage-${{ matrix.python-version }}.xml" \
+            --junitxml="test-results/junit-${{ matrix.python-version }}.xml"
 
-      - name: Upload JUnit test report
+      - name: Upload test and coverage reports
         if: always()
         # actions/upload-artifact v7.0.2 (Node.js 24)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: junit-py${{ matrix.python-version }}
-          path: test-results/junit-${{ matrix.python-version }}.xml
+          name: test-reports-py${{ matrix.python-version }}
+          path: test-results/*.xml
           if-no-files-found: error
 
       - name: Build package and run clean wheel smoke test

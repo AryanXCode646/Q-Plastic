@@ -219,4 +219,33 @@ def execute_noisy_circuit(
     )
 
 
-__all__ = ["execute_circuit", "execute_noisy_circuit", "NoisyExecutionResult"]
+def execute_noisy_circuit_state(
+    gate_ops: List[GateOp],
+    n_qubits: int,
+    *,
+    noise_model: NoiseModel,
+) -> np.ndarray:
+    """Return the density matrix after noisy gates, before measurement."""
+    if isinstance(n_qubits, bool) or not isinstance(n_qubits, int) or n_qubits < 1:
+        raise ValueError("n_qubits must be an integer >= 1")
+    check_memory(n_qubits, method="density")
+    qc = _build_qiskit_circuit(gate_ops, n_qubits)
+    qc.save_density_matrix()
+    backend = AerSimulator(method="density_matrix", noise_model=noise_model)
+    tqc = transpile(qc, backend=backend, optimization_level=0)
+    result = backend.run(tqc, shots=1).result()
+    if not result.success:
+        raise RuntimeError(f"Aer noisy state simulation failed: {result.status}")
+    density = _qiskit_dm_to_big_endian(
+        np.asarray(result.data(0)["density_matrix"], dtype=np.complex128), n_qubits
+    )
+    validate_density_matrix(density)
+    return density
+
+
+__all__ = [
+    "execute_circuit",
+    "execute_noisy_circuit",
+    "execute_noisy_circuit_state",
+    "NoisyExecutionResult",
+]

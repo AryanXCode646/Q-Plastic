@@ -1,6 +1,17 @@
 # Calibration data import
 
-`qplastic processor characterize FILE.yaml` validates a version-1 calibration document and prints a JSON completeness report. The command does not connect to a device or service; the user supplies the export file.
+`qplastic processor characterize FILE.yaml` validates a version-1 YAML calibration document and prints a JSON completeness report. The same schema is accepted as JSON when the filename ends in `.json`. The command does not connect to a device or service; the user supplies the export file.
+
+CSV calibration rows can be imported against a base processor configuration:
+
+```sh
+qplastic processor characterize calibration.csv \
+  --processor-base configs/processors/research-line-3q.yaml \
+  --dataset-id export-2026-04 \
+  --field-map '{"entity":"kind","identifier":"qubit_or_pair","parameter":"metric","value":"reading","unit":"units","source":"source_file","acquired_at":"timestamp","provenance":"evidence"}'
+```
+
+The field map names CSV columns for the canonical row fields `entity`, `identifier`, `parameter`, `value`, `unit`, `source`, and `acquired_at`; `provenance` and `uncertainty` are optional. Rows use entity `qubit` or `coupler`; qubit identifiers may be processor IDs or indices, and couplers use `index,index`. Parameter names are the device schema field names. Supported conversion units are seconds (`s`, `ms`, `us`, `µs`, `ns`), frequency (`Hz`, `kHz`, `MHz`, `GHz`), and probabilities (`1`, `probability`, `%`). Values are converted to SI/dimensionless form and source, timestamp, uncertainty, and original/converted units remain attached to each parameter. CSV values replace matching base values while untouched base values retain their existing provenance. Duplicate rows, unknown qubits/edges, unsupported units, malformed timestamps, and invalid provenance fail import.
 
 The document shape is:
 
@@ -42,4 +53,4 @@ processor:
 
 All imported times must already be converted to SI units (`*_s`); `frequency_hz` is in hertz. `original_unit` records the source representation but is not used to infer or convert values. Numeric parameter records require `IMPORTED_CALIBRATION` provenance with a source, or `MEASURED` provenance with source and acquisition time. The loader records its import timestamp and prefixes imported source identifiers with `dataset_id`. This does not authenticate the source file or make assumed/synthetic values into measurements.
 
-The report includes known and unknown qubit fields, edge error completeness, provenance counts, and the processor configuration hash. It never fills missing parameters. Completeness is a schema coverage fraction, not a device quality score.
+The report includes known and unknown qubit fields, T1/T2/readout and duration distributions when values exist, weakest T1 qubits and highest-error couplers, graph degree, provenance completeness, and the processor configuration hash. It never fills missing parameters. Completeness is a schema coverage fraction, not a device quality score.

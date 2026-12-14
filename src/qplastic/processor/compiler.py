@@ -34,6 +34,23 @@ class CompilationResult:
     swap_count: int
     schedule: Tuple[ScheduledOperation, ...]
     makespan_s: float
+    original_gate_count: int
+    compiled_gate_count: int
+    original_depth: int
+    compiled_depth: int
+    single_qubit_gate_count: int
+    two_qubit_gate_count: int
+    added_gate_overhead: int
+    routing_strategy: str
+
+
+def _circuit_depth(operations: Sequence[GateOp]) -> int:
+    ready: Dict[int, int] = {}
+    for op in operations:
+        start = max((ready.get(q, 0) for q in op.targets), default=0)
+        for q in op.targets:
+            ready[q] = start + 1
+    return max(ready.values(), default=0)
 
 
 def verify_compilation_equivalence(
@@ -53,7 +70,15 @@ def verify_compilation_equivalence(
         raise ValueError("n_qubits must be a positive integer")
     if len(result.initial_layout) != n_qubits or len(result.logical_to_physical) != n_qubits:
         raise ValueError("Compilation layouts must have one entry per logical qubit")
-    physical_width = max(max(result.initial_layout), max(result.logical_to_physical)) + 1
+    if (
+        len(set(result.initial_layout)) != n_qubits
+        or len(set(result.logical_to_physical)) != n_qubits
+        or any(q < 0 for q in (*result.initial_layout, *result.logical_to_physical))
+    ):
+        raise ValueError("Compilation layouts must be injective non-negative physical mappings")
+    if any(q >= 8 for q in (*result.initial_layout, *result.logical_to_physical)):
+        raise ValueError("Equivalence verification is limited to physical qubits 0 through 7")
+    physical_width = max((*result.initial_layout, *result.logical_to_physical)) + 1
     if physical_width > 8:
         raise ValueError("Equivalence verification is limited to 8 physical qubits")
 
@@ -167,6 +192,10 @@ def compile_and_schedule(
         }
     )
     validate_circuit(operations, logical_cfg, n_qubits=n_qubits)
+    if n_qubits > cfg.qubits:
+        raise ValueError(
+            f"Circuit has {n_qubits} logical qubits but processor has {cfg.qubits} physical qubits"
+        )
     layout = list(initial_layout if initial_layout is not None else range(n_qubits))
     if len(layout) != n_qubits or len(set(layout)) != n_qubits:
         raise ValueError("initial_layout must map each logical qubit to a unique physical qubit")
@@ -234,6 +263,7 @@ def compile_and_schedule(
         physical.append(build_circuit([(op.name, (a, b), op.params)], cfg.qubits)[0])
 
     qubit_ready = [0.0] * cfg.qubits
+    coupler_ready: Dict[Tuple[int, int], float] = {}
     schedule: List[ScheduledOperation] = []
     for op in physical:
         if len(op.targets) == 1:
@@ -247,9 +277,16 @@ def compile_and_schedule(
         if duration is None:
             raise ValueError(f"Missing declared duration for {op.name} on {op.targets}")
         start = max(qubit_ready[q] for q in op.targets)
+        if len(op.targets) == 2:
+            coupler = (min(op.targets), max(op.targets))
+            start = max(start, coupler_ready.get(coupler, 0.0))
+        else:
+            coupler = None
         end = start + duration
         for q in op.targets:
             qubit_ready[q] = end
+        if coupler is not None:
+            coupler_ready[coupler] = end
         schedule.append(ScheduledOperation(op, start, end))
     return CompilationResult(
         tuple(physical),
@@ -258,6 +295,14 @@ def compile_and_schedule(
         swap_count,
         tuple(schedule),
         max(qubit_ready, default=0.0),
+        len(operations),
+        len(physical),
+        _circuit_depth(operations),
+        _circuit_depth(physical),
+        sum(len(op.targets) == 1 for op in physical),
+        sum(len(op.targets) == 2 for op in physical),
+        len(physical) - len(operations),
+        "shortest SWAP path with deterministic endpoint choice",
     )
 
 

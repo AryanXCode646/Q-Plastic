@@ -1,6 +1,10 @@
 import json
 
+import pytest
+from pydantic import ValidationError
+
 from qplastic.processor import ProcessorConfig, compare_processor_designs
+from qplastic.processor.design_space import ComparisonReport
 from qplastic.quantum.circuit_io import CircuitSpec
 
 
@@ -56,13 +60,61 @@ def test_design_comparison_reports_tradeoffs_and_exports(tmp_path) -> None:
     line = _processor("line", [(0, 1), (1, 2)])
     mesh = _processor("mesh", [(0, 1), (1, 2), (0, 2)])
     path = tmp_path / "comparison.json"
-    report = compare_processor_designs(circuit, [line, mesh], output_path=path)
+    report = compare_processor_designs(circuit, [line, mesh], output_path=path, shots=512, seed=21)
     rows = {row["processor"]: row for row in report["candidates"]}
     assert rows["line"]["swap_count"] == 1
     assert rows["mesh"]["swap_count"] == 0
     assert rows["line"]["makespan_s"] > rows["mesh"]["makespan_s"]
     assert rows["line"]["ideal_output_probabilities"] == rows["mesh"]["ideal_output_probabilities"]
     assert rows["line"]["unknown_gate_error_terms"] == 0
+    assert rows["line"]["device_noise"]["effective_noise_applied"] is True
+    assert sum(rows["line"]["noisy_counts"].values()) == 512
+    assert sum(rows["mesh"]["noisy_counts"].values()) == 512
+    assert rows["line"]["noisy_output_probabilities"] != rows["mesh"]["noisy_output_probabilities"]
+    assert rows["line"]["noisy_density_summary"]["trace"] == pytest.approx(1.0)
+    assert report["shots"] == 512
+    assert report["seed"] == 21
+    assert ComparisonReport.model_validate(report).report_type == "processor_design_comparison"
     assert (
         json.loads(path.read_text(encoding="utf-8"))["report_type"] == "processor_design_comparison"
     )
+
+
+def test_comparison_report_schema_rejects_unknown_or_missing_fields() -> None:
+    with pytest.raises(ValidationError):
+        ComparisonReport.model_validate(
+            {
+                "report_type": "processor_design_comparison",
+                "shots": 1,
+                "candidates": [],
+            }
+        )
+
+
+def test_design_comparison_remaps_selected_measurements_to_logical_order(tmp_path) -> None:
+    circuit = CircuitSpec.model_validate(
+        {
+            "schema_version": 1,
+            "name": "selected-measurement-order",
+            "n_qubits": 3,
+            "operations": [
+                {"gate": "h", "targets": [0]},
+                {"gate": "cx", "targets": [0, 2]},
+            ],
+            "measurements": [2, 0],
+        }
+    )
+    candidates = [
+        _processor("line", [(0, 1), (1, 2)]),
+        _processor("mesh", [(0, 1), (1, 2), (0, 2)]),
+    ]
+    report = compare_processor_designs(
+        circuit, candidates, output_path=tmp_path / "selected.json", shots=256, seed=8
+    )
+    for row in report["candidates"]:
+        assert row["measurements_logical"] == [2, 0]
+        assert row["ideal_measured_probabilities"] == pytest.approx(
+            {"00": 0.5, "01": 0.0, "10": 0.0, "11": 0.5}
+        )
+        assert sum(row["noisy_counts"].values()) == 256
+        assert set(row["noisy_counts"]).issubset({"00", "01", "10", "11"})

@@ -4,6 +4,7 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from qplastic.cli.app import app
+from qplastic.processor import ProcessorConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 runner = CliRunner()
@@ -35,4 +36,24 @@ def test_processor_inspect_and_circuit_compile_export(tmp_path) -> None:
     artifact = json.loads(output.read_text(encoding="utf-8"))
     assert artifact["equivalence_verified"] is True
     assert artifact["swap_count"] == 1
+    assert artifact["added_gate_overhead"] == 1
+    assert artifact["original_gate_count"] == 2
+    assert artifact["compiled_gate_count"] == 3
+    assert artifact["original_depth"] == 2
+    assert artifact["compiled_depth"] == 3
     assert artifact["makespan_s"] == 210e-9
+
+
+def test_research_processor_examples_are_heterogeneous_synthetic_devices() -> None:
+    line = ProcessorConfig.load(ROOT / "configs/processors/research-line-3q.yaml")
+    mesh = ProcessorConfig.load(ROOT / "configs/processors/research-mesh-3q.yaml")
+    line_qubits = line.processor.qubit_properties
+    assert len({item.t1_s for item in line_qubits}) > 1
+    line_edges = line.topology.couplings
+    mesh_edges = mesh.topology.couplings
+    assert line_edges is not None and mesh_edges is not None
+    line_errors = {edge.properties.gate_error for edge in line_edges if edge.properties}
+    mesh_errors = {edge.properties.gate_error for edge in mesh_edges if edge.properties}
+    assert len(line_errors) > 1
+    assert len(mesh_errors) > 1
+    assert all(item.provenance and item.provenance.kind == "SYNTHETIC" for item in line_qubits)

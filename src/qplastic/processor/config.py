@@ -8,7 +8,9 @@ simulation limits, and an optional noise-enabled flag.
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
+import math
 import pathlib
 from typing import Dict, List, Literal, Optional, Set, Tuple
 
@@ -42,13 +44,38 @@ class ParameterProvenance(BaseModel):
     acquired_at: Optional[str] = None
     imported_at: Optional[str] = None
     original_unit: Optional[str] = None
+    converted_unit: Optional[str] = None
     uncertainty: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    original_units: Dict[str, str] = Field(default_factory=dict)
+    converted_units: Dict[str, str] = Field(default_factory=dict)
+    uncertainty_by_parameter: Dict[str, float] = Field(default_factory=dict)
     notes: Optional[str] = None
+    validation_status: Optional[str] = None
 
     @model_validator(mode="after")
     def measured_requires_source(self) -> "ParameterProvenance":
+        for label, value in (("acquired_at", self.acquired_at), ("imported_at", self.imported_at)):
+            if value is not None:
+                try:
+                    timestamp = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+                except ValueError as exc:
+                    raise ValueError(f"{label} must be an ISO-8601 timestamp") from exc
+                if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+                    raise ValueError(f"{label} must include an explicit UTC offset")
         if self.kind == "MEASURED" and not (self.source and self.acquired_at):
             raise ValueError("MEASURED provenance requires source and acquired_at")
+        if any(
+            not key or not unit
+            for key, unit in (*self.original_units.items(), *self.converted_units.items())
+        ):
+            raise ValueError(
+                "Per-parameter unit mappings require non-empty parameter names and units"
+            )
+        if any(
+            value < 0 or not math.isfinite(value)
+            for value in self.uncertainty_by_parameter.values()
+        ):
+            raise ValueError("Per-parameter uncertainties must be finite and non-negative")
         return self
 
 
@@ -67,6 +94,7 @@ class QubitProperties(BaseModel):
     frequency_hz: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
     available_gates: Tuple[str, ...] = ()
     provenance: Optional[ParameterProvenance] = None
+    provenance_by_parameter: Dict[str, ParameterProvenance] = Field(default_factory=dict)
     metadata: Dict[str, str] = Field(default_factory=dict)
 
     @field_validator("available_gates")
@@ -90,8 +118,28 @@ class QubitProperties(BaseModel):
             self.single_qubit_duration_s,
             self.frequency_hz,
         )
-        if any(value is not None for value in quantitative) and self.provenance is None:
-            raise ValueError("Quantitative qubit properties require provenance")
+        fields = (
+            "t1_s",
+            "t2_s",
+            "readout_p01",
+            "readout_p10",
+            "single_qubit_error",
+            "single_qubit_duration_s",
+            "frequency_hz",
+        )
+        for field_name, value in zip(fields, quantitative):
+            if (
+                value is not None
+                and self.provenance is None
+                and field_name not in self.provenance_by_parameter
+            ):
+                raise ValueError(
+                    f"Quantitative qubit properties require provenance for {field_name}"
+                )
+        if set(self.provenance_by_parameter) - set(fields):
+            raise ValueError("Unknown qubit parameter in provenance_by_parameter")
+        if any(getattr(self, key) is None for key in self.provenance_by_parameter):
+            raise ValueError("Parameter provenance cannot be supplied for an unknown qubit value")
         return self
 
 
@@ -103,12 +151,25 @@ class CouplerProperties(BaseModel):
     gate_error: Optional[float] = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     duration_s: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
     provenance: Optional[ParameterProvenance] = None
+    provenance_by_parameter: Dict[str, ParameterProvenance] = Field(default_factory=dict)
     metadata: Dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def quantitative_values_require_provenance(self) -> "CouplerProperties":
-        if (self.gate_error is not None or self.duration_s is not None) and self.provenance is None:
-            raise ValueError("Quantitative coupler properties require provenance")
+        for field_name in ("gate_error", "duration_s"):
+            value = getattr(self, field_name)
+            if (
+                value is not None
+                and self.provenance is None
+                and field_name not in self.provenance_by_parameter
+            ):
+                raise ValueError(
+                    f"Quantitative coupler properties require provenance for {field_name}"
+                )
+        if set(self.provenance_by_parameter) - {"gate_error", "duration_s"}:
+            raise ValueError("Unknown coupler parameter in provenance_by_parameter")
+        if any(getattr(self, key) is None for key in self.provenance_by_parameter):
+            raise ValueError("Parameter provenance cannot be supplied for an unknown coupler value")
         return self
 
 
